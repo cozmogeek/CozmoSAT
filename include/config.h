@@ -13,14 +13,17 @@
 // TCP listen port (Hamlib rotctld default)
 static constexpr uint16_t kRotctldPort = 4533;
 
-// RS485 UART (UART2 on ESP32; adjust to your wiring)
-static constexpr int kRs485RxPin  = 17;
-static constexpr int kRs485TxPin  = 16;
+// RS485 UART
+static constexpr uint32_t kRsSerialPortNum = 1;
+// RS485 UART pins (adjust to your wiring)
+static constexpr int kRs485RxPin  = 6;
+static constexpr int kRs485TxPin  = 7;
 // If your RS485 transceiver is auto-direction (no DE/RE pin exposed), set this true.
-static constexpr bool kRs485AutoDirection = true;
+static constexpr bool kRs485AutoDirection = false;
 // Direction control pin (only used when kRs485AutoDirection == false).
-static constexpr int kRs485DeRePin = 4; // HIGH = transmit (MAX485 DE+RE)
-static constexpr uint32_t kRs485Baud = 9600; // common for Pelco-D/P
+// ESP32 Arduino pin numbers are GPIO numbers; avoid Dn board aliases on ESP32-C3.
+static constexpr int kRs485DeRePin = 5; // HIGH = transmit (MAX485 DE+RE)
+static constexpr uint32_t kRs485Baud = 2400; // common for Pelco-D/P
 
 enum class PelcoProtocol : uint8_t { D, P };
 
@@ -37,6 +40,9 @@ static constexpr uint8_t kPelcoAddress = 1;
 static constexpr bool kPelcoQueryPositionOverRs485 = true;
 static constexpr uint32_t kPelcoQueryTimeoutMs = 80;
 static constexpr uint16_t kPelcoAngleScale = 100; // 0.01° resolution -> 100 counts/degree
+// Some Pelco-D PTZs report positive tilt counts as "down"; this unit reports
+// positive tilt counts as the positive elevation angle.
+static constexpr bool kPelcoTiltPositionPositiveIsDown = false;
 
 // Open-loop estimated rates (deg/s) — calibrate against your hardware
 static constexpr float kAzRateDegPerSec = 12.0f;

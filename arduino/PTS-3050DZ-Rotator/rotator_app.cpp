@@ -33,7 +33,7 @@ static constexpr uint8_t kPelcoPanRight = 0x02;
 static constexpr uint8_t kPelcoTiltUp = 0x08;
 static constexpr uint8_t kPelcoTiltDown = 0x10;
 
-static HardwareSerial Rs485(2);
+static HardwareSerial Rs485(kRsSerialPortNum);
 static SemaphoreHandle_t g_rs485_mutex = nullptr;
 
 static float g_az = 0.0f;
@@ -55,8 +55,7 @@ static float normalizeAzError(float target, float current) {
   return e;
 }
 
-static void rs485Write(const uint8_t* data, size_t len) {
-  if (g_rs485_mutex) xSemaphoreTake(g_rs485_mutex, portMAX_DELAY);
+static void rs485WriteNoLock(const uint8_t* data, size_t len) {
   if (!kRs485AutoDirection) {
     digitalWrite(kRs485DeRePin, HIGH);
     delayMicroseconds(50);
@@ -67,6 +66,11 @@ static void rs485Write(const uint8_t* data, size_t len) {
     delayMicroseconds(50);
     digitalWrite(kRs485DeRePin, LOW);
   }
+}
+
+static void rs485Write(const uint8_t* data, size_t len) {
+  if (g_rs485_mutex) xSemaphoreTake(g_rs485_mutex, portMAX_DELAY);
+  rs485WriteNoLock(data, len);
   if (g_rs485_mutex) xSemaphoreGive(g_rs485_mutex);
 }
 
@@ -118,6 +122,12 @@ static bool pelcoDReadReply(uint8_t expectedCmd2, uint16_t& outRaw) {
   return false;
 }
 
+static float pelcoRawAngleToSignedDeg(uint16_t raw) {
+  float deg = static_cast<float>(raw) / static_cast<float>(kPelcoAngleScale);
+  if (raw > 18000) deg = (static_cast<float>(raw) - 36000.0f) / static_cast<float>(kPelcoAngleScale);
+  return deg;
+}
+
 static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   if (kPelcoProtocol != PelcoProtocol::D) return false;
   if (!kPelcoQueryPositionOverRs485) return false;
@@ -128,8 +138,7 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   // Query pan position: cmd2=0x51, data2=0x01. Reply cmd2=0x59 with MSB/LSB.
   uint8_t qPan[7] = {0xFF, kPelcoAddress, 0x00, 0x51, 0x00, 0x01, 0x00};
   qPan[6] = static_cast<uint8_t>((qPan[1] + qPan[2] + qPan[3] + qPan[4] + qPan[5]) & 0xFF);
-  Rs485.write(qPan, sizeof(qPan));
-  Rs485.flush();
+  rs485WriteNoLock(qPan, sizeof(qPan));
 
   uint16_t panRaw = 0;
   bool okPan = pelcoDReadReply(0x59, panRaw);
@@ -138,8 +147,7 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   rs485DrainInput();
   uint8_t qTilt[7] = {0xFF, kPelcoAddress, 0x00, 0x53, 0x00, 0x01, 0x00};
   qTilt[6] = static_cast<uint8_t>((qTilt[1] + qTilt[2] + qTilt[3] + qTilt[4] + qTilt[5]) & 0xFF);
-  Rs485.write(qTilt, sizeof(qTilt));
-  Rs485.flush();
+  rs485WriteNoLock(qTilt, sizeof(qTilt));
 
   uint16_t tiltRaw = 0;
   bool okTilt = pelcoDReadReply(0x5B, tiltRaw);
@@ -151,15 +159,13 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   // Pan: 0..35999 at 0.01° resolution
   outAzDeg = fmodf(static_cast<float>(panRaw) / static_cast<float>(kPelcoAngleScale) + 360.0f, 360.0f);
 
-  // Tilt: many Pelco-D implementations use 0 = level, + = down, and values near 36000 for up.
-  float tiltDegDown = static_cast<float>(tiltRaw) / static_cast<float>(kPelcoAngleScale);
-  if (tiltRaw > 18000) tiltDegDown = (static_cast<float>(tiltRaw) - 36000.0f) / static_cast<float>(kPelcoAngleScale);
-  // Convert to "elevation" where up is positive.
-  outElDeg = -tiltDegDown;
+  const float tiltDeg = pelcoRawAngleToSignedDeg(tiltRaw);
+  outElDeg = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
 
-  Serial.printf("pelco pos raw pan=%u tilt=%u -> az=%.2f el=%.2f\n",
+  Serial.printf("pelco pos raw pan=%u tilt=%u signed_tilt=%.2f -> az=%.2f el=%.2f\n",
                 static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw),
-                static_cast<double>(outAzDeg), static_cast<double>(outElDeg));
+                static_cast<double>(tiltDeg), static_cast<double>(outAzDeg),
+                static_cast<double>(outElDeg));
   return true;
 }
 
@@ -245,6 +251,7 @@ static void applyJogPelco(int dir, int speed1to100) {
 }
 
 static void controlTask(void* /*param*/) {
+  Serial.println("ControlTask Begin");
   TickType_t last = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(kControlPeriodMs));
@@ -644,11 +651,19 @@ static void tcpLoop() {
 
 void rotator_app_setup() {
   Serial.begin(115200);
+  Serial.println("Starting RS485 Setup");
+
   g_rs485_mutex = xSemaphoreCreateMutex();
+
   if (!kRs485AutoDirection) {
+    Serial.println(" -RS485 Pin Based Direction");
     pinMode(kRs485DeRePin, OUTPUT);
     digitalWrite(kRs485DeRePin, LOW);
+    Serial.printf(" -RS485 DE/RE GPIO %d\n", kRs485DeRePin);
   }
+  Serial.printf(" -RS485 Serial Setup UART%lu RX GPIO %d TX GPIO %d @ %lu baud\n",
+                static_cast<unsigned long>(kRsSerialPortNum), kRs485RxPin, kRs485TxPin,
+                static_cast<unsigned long>(kRs485Baud));
   Rs485.begin(kRs485Baud, SERIAL_8N1, kRs485RxPin, kRs485TxPin);
 
   WiFi.mode(WIFI_STA);
@@ -660,7 +675,8 @@ void rotator_app_setup() {
   }
   Serial.printf("\nWiFi OK, IP %s\n", WiFi.localIP().toString().c_str());
 
-  xTaskCreatePinnedToCore(controlTask, "rotctl", 4096, nullptr, 5, nullptr, 1);
+  Serial.println("Start Control Task");
+  xTaskCreate(controlTask, "rotctl", 4096, nullptr, 5, nullptr);
 
   tcpLoop();
 }
