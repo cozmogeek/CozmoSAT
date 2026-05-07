@@ -1,4 +1,3 @@
-// Arduino IDE uses a copy: arduino/PTS-3050DZ-Rotator/rotator_app.cpp — keep in sync.
 /**
  * ESP32: Hamlib rotctld-compatible TCP -> RS485 Pelco-D pan/tilt.
  * Compatible with `rotctl -m 2 -r host[:4533]` (NET rotctl) and rotctld clients.
@@ -6,11 +5,14 @@
  * Default protocol (see Hamlib rotctl_parse / rotctld.1): get commands return
  * values without RPRT on success; other commands end with "RPRT x\n".
  */
+// NOTE: This file is the single source of truth (PlatformIO-only project).
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <cmath>
+
 #include "config.h"
+#include "rotator_app.h"
 
 // Hamlib RIG_E* (wire format is negative of these small integers)
 static constexpr int kRigOk = 0;
@@ -682,3 +684,4 @@ void rotator_app_setup() {
 }
 
 void rotator_app_loop() {}
+
