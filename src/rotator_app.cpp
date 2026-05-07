@@ -10,9 +10,12 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <cmath>
+#include <cstring>
 
 #include "config.h"
+#include "log_buffer.h"
 #include "rotator_app.h"
+#include "web_ui.h"
 
 // Hamlib RIG_E* (wire format is negative of these small integers)
 static constexpr int kRigOk = 0;
@@ -44,6 +47,7 @@ static float g_target_az = 0.0f;
 static float g_target_el = 0.0f;
 static bool g_has_target = false;
 static bool g_stopped = true;
+static volatile bool g_estop = false;
 
 // Jog: Hamlib M command (0 = not jogging). Speed -1 means "no change" (Hamlib).
 static int g_move_dir = 0;
@@ -164,10 +168,10 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   const float tiltDeg = pelcoRawAngleToSignedDeg(tiltRaw);
   outElDeg = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
 
-  Serial.printf("pelco pos raw pan=%u tilt=%u signed_tilt=%.2f -> az=%.2f el=%.2f\n",
-                static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw),
-                static_cast<double>(tiltDeg), static_cast<double>(outAzDeg),
-                static_cast<double>(outElDeg));
+  logbuf::printf("pelco pos raw pan=%u tilt=%u signed_tilt=%.2f -> az=%.2f el=%.2f\n",
+                 static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw),
+                 static_cast<double>(tiltDeg), static_cast<double>(outAzDeg),
+                 static_cast<double>(outElDeg));
   return true;
 }
 
@@ -253,7 +257,7 @@ static void applyJogPelco(int dir, int speed1to100) {
 }
 
 static void controlTask(void* /*param*/) {
-  Serial.println("ControlTask Begin");
+  logbuf::println("ControlTask Begin");
   TickType_t last = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(kControlPeriodMs));
@@ -285,6 +289,17 @@ static void controlTask(void* /*param*/) {
     if (!g_has_target || g_stopped) {
       pelcoStopOnce();
       continue;
+    }
+
+    // When positioning (including small UI step moves), keep estimate aligned with
+    // the real PTZ position so we don't prematurely "think" we reached target.
+    // This relies on `kPelcoQueryPositionOverRs485` and is a no-op when disabled.
+    {
+      float az = g_az, el = g_el;
+      if (pelcoDQueryPosition(az, el)) {
+        g_az = az;
+        g_el = el;
+      }
     }
 
     float err_az = normalizeAzError(g_target_az, g_az);
@@ -418,6 +433,15 @@ static void cmdStop(WiFiClient& client) {
   sendRprt(client, kRigOk);
 }
 
+static void cmdStopNoReply() {
+  g_stopped = true;
+  g_has_target = false;
+  g_move_dir = 0;
+  g_move_speed = 0;
+  pelcoStop();
+  g_stop_sent = true;
+}
+
 static void handleLine(WiFiClient& client, const String& lineIn) {
   String line = lineIn;
   line.trim();
@@ -425,7 +449,13 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
 
   if (line[0] == '#') return;
 
-  Serial.printf("rotctl: %s\n", line.c_str());
+  logbuf::printf("rotctl: %s\n", line.c_str());
+
+  if (g_estop) {
+    // E-stop latched: do not accept any commands on rotctl port.
+    sendRprt(client, kRigEnavail);
+    return;
+  }
 
   if (line.length() == 1 && (line[0] == 'q' || line[0] == 'Q')) {
     client.stop();
@@ -622,8 +652,8 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
 static void tcpLoop() {
   WiFiServer server(kRotctldPort);
   server.begin();
-  Serial.printf("rotctld listening on %s:%u\n", WiFi.localIP().toString().c_str(),
-                static_cast<unsigned>(kRotctldPort));
+  logbuf::printf("rotctld listening on %s:%u\n", WiFi.localIP().toString().c_str(),
+                 static_cast<unsigned>(kRotctldPort));
 
   for (;;) {
     WiFiClient client = server.available();
@@ -631,7 +661,7 @@ static void tcpLoop() {
       delay(10);
       continue;
     }
-    Serial.println("client connected");
+    logbuf::println("client connected");
     String buf;
     while (client.connected()) {
       while (client.available()) {
@@ -647,40 +677,321 @@ static void tcpLoop() {
       delay(1);
     }
     client.stop();
-    Serial.println("client disconnected");
+    logbuf::println("client disconnected");
+  }
+}
+
+static void tcpTask(void* /*param*/) {
+  tcpLoop();
+}
+
+static void httpWriteSimple(WiFiClient& client, const char* status, const char* contentType,
+                            const char* body) {
+  client.printf("HTTP/1.1 %s\r\n", status);
+  client.print("Connection: close\r\n");
+  client.printf("Content-Type: %s\r\n", contentType);
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(strlen(body)));
+  client.print("\r\n");
+  client.print(body);
+}
+
+static void httpWriteProgmem(WiFiClient& client, const char* status, const char* contentType,
+                             const char* body) {
+  const size_t len = strlen(body);
+  client.printf("HTTP/1.1 %s\r\n", status);
+  client.print("Connection: close\r\n");
+  client.printf("Content-Type: %s\r\n", contentType);
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(len));
+  client.print("\r\n");
+
+  client.write(reinterpret_cast<const uint8_t*>(body), len);
+}
+
+static void applyTarget(float az, float el) {
+  az = fmodf(az + 3600.0f, 360.0f);
+  if (el < 0.0f) el = 0.0f;
+  if (el > 90.0f) el = 90.0f;
+  g_move_dir = 0;
+  g_target_az = az;
+  g_target_el = el;
+  g_has_target = true;
+  g_stopped = false;
+}
+
+static bool parseJsonNumber(const String& body, const char* key, float& out) {
+  int k = body.indexOf(key);
+  if (k < 0) return false;
+  int c = body.indexOf(':', k);
+  if (c < 0) return false;
+  int i = c + 1;
+  while (i < (int)body.length() && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n'))
+    i++;
+  int j = i;
+  while (j < (int)body.length()) {
+    char ch = body[j];
+    if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') {
+      j++;
+      continue;
+    }
+    break;
+  }
+  if (j <= i) return false;
+  out = body.substring(i, j).toFloat();
+  return true;
+}
+
+static bool parseJsonString(const String& body, const char* key, String& out) {
+  int k = body.indexOf(key);
+  if (k < 0) return false;
+  int c = body.indexOf(':', k);
+  if (c < 0) return false;
+  int i = c + 1;
+  while (i < (int)body.length() && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n'))
+    i++;
+  if (i >= (int)body.length() || body[i] != '"') return false;
+  i++;
+  int j = body.indexOf('"', i);
+  if (j < 0) return false;
+  out = body.substring(i, j);
+  return true;
+}
+
+static String httpReadBody(WiFiClient& client, int contentLength) {
+  String body;
+  if (contentLength > 0) {
+    body.reserve(static_cast<unsigned>(contentLength));
+    while (client.connected() && body.length() < contentLength) {
+      while (client.available() && body.length() < contentLength) {
+        body += static_cast<char>(client.read());
+      }
+      delay(1);
+    }
+    return body;
+  }
+
+  // Some clients may omit Content-Length for tiny JSON; read whatever is available
+  // for a short window.
+  const uint32_t deadline = millis() + 50;
+  while (client.connected() && millis() < deadline) {
+    while (client.available()) {
+      body += static_cast<char>(client.read());
+    }
+    if (!client.available()) delay(1);
+  }
+  return body;
+}
+
+static void httpHandleClient(WiFiClient& client) {
+  // Minimal HTTP/1.1 request parse: read first line only (method path version).
+  String line = client.readStringUntil('\n');
+  line.trim();
+  if (line.length() == 0) {
+    httpWriteSimple(client, "400 Bad Request", "text/plain; charset=utf-8", "bad request\n");
+    return;
+  }
+
+  int sp1 = line.indexOf(' ');
+  int sp2 = (sp1 >= 0) ? line.indexOf(' ', sp1 + 1) : -1;
+  String method = (sp1 >= 0) ? line.substring(0, sp1) : String();
+  String path = (sp1 >= 0 && sp2 >= 0) ? line.substring(sp1 + 1, sp2) : String();
+
+  // Drain headers.
+  int contentLength = 0;
+  while (client.connected()) {
+    String h = client.readStringUntil('\n');
+    h.trim();
+    if (h.length() == 0) break;
+    String hu = h;
+    hu.toLowerCase();
+    if (hu.startsWith("content-length:")) {
+      contentLength = h.substring(strlen("Content-Length:")).toInt();
+    }
+  }
+
+  if (method == "GET" && (path == "/" || path.startsWith("/?"))) {
+    httpWriteProgmem(client, "200 OK", "text/html; charset=utf-8", kIndexHtml);
+    return;
+  }
+  if (method == "GET" && path == "/favicon.svg") {
+    httpWriteProgmem(client, "200 OK", "image/svg+xml", kFaviconSvg);
+    return;
+  }
+
+  if (method == "GET" && path == "/api/status") {
+    // Lightweight JSON. (No auth, LAN-only assumption.)
+    char buf[256];
+    const float az = g_az;
+    const float el = g_el;
+    const int n = snprintf(buf, sizeof(buf),
+                           "{\"az\":%.2f,\"el\":%.2f,\"target_az\":%.2f,\"target_el\":%.2f,"
+                           "\"has_target\":%s,\"stopped\":%s,\"jogging\":%s,\"estop\":%s}\n",
+                           static_cast<double>(az), static_cast<double>(el),
+                           static_cast<double>(g_target_az), static_cast<double>(g_target_el),
+                           g_has_target ? "true" : "false", g_stopped ? "true" : "false",
+                           (g_move_dir != 0) ? "true" : "false", g_estop ? "true" : "false");
+    (void)n;
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
+    return;
+  }
+
+  if (method == "POST" && path == "/api/estop/on") {
+    g_estop = true;
+    cmdStopNoReply();
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+  if (method == "POST" && path == "/api/estop/off") {
+    g_estop = false;
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/stop") {
+    cmdStopNoReply();
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && (path == "/api/step" || path == "/api/goto" || path == "/api/park")) {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+
+    if (path == "/api/park") {
+      applyTarget(0.0f, 0.0f);
+      httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+      return;
+    }
+
+    String body = httpReadBody(client, contentLength);
+
+    if (path == "/api/goto") {
+      float az = 0.0f, el = 0.0f;
+      if (!parseJsonNumber(body, "\"az\"", az) || !parseJsonNumber(body, "\"el\"", el)) {
+        logbuf::printf("http goto bad_json body=%s\n", body.c_str());
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      logbuf::printf("http goto az=%.2f el=%.2f\n", static_cast<double>(az), static_cast<double>(el));
+      applyTarget(az, el);
+      httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+      return;
+    }
+
+    // step: {axis:"az"|"el", dir:+1|-1, step:<deg>}
+    float step = 1.0f, dirf = 0.0f;
+    bool axisAz = true;
+    String axis;
+    if (parseJsonString(body, "\"axis\"", axis)) {
+      axis.toLowerCase();
+      if (axis == "el") axisAz = false;
+    }
+    (void)parseJsonNumber(body, "\"step\"", step);
+    (void)parseJsonNumber(body, "\"dir\"", dirf);
+    if (!(dirf > 0.0f || dirf < 0.0f)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_dir\"}\n");
+      return;
+    }
+    if (step != 1.0f && step != 5.0f && step != 10.0f) step = 1.0f;
+
+    float az = g_az;
+    float el = g_el;
+    if (pelcoDQueryPosition(az, el)) {
+      g_az = az;
+      g_el = el;
+    }
+    if (axisAz) az += (dirf > 0 ? step : -step);
+    else el += (dirf > 0 ? step : -step);
+    applyTarget(az, el);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "GET" && path.startsWith("/api/log")) {
+    // Format: /api/log?since=<cursor>
+    uint32_t since = 0;
+    int q = path.indexOf('?');
+    if (q >= 0) {
+      String qs = path.substring(q + 1);
+      int p = qs.indexOf("since=");
+      if (p >= 0) {
+        since = static_cast<uint32_t>(qs.substring(p + 6).toInt());
+      }
+    }
+    static char out[1024];
+    uint32_t next = since;
+    size_t n = logbuf::readSince(since, out, sizeof(out) - 1, next);
+    out[n] = 0;
+
+    // Return as plain text with next cursor header.
+    client.printf("HTTP/1.1 200 OK\r\n");
+    client.print("Connection: close\r\n");
+    client.printf("Content-Type: text/plain; charset=utf-8\r\n");
+    client.printf("X-Log-Cursor: %u\r\n", static_cast<unsigned>(next));
+    client.printf("Content-Length: %u\r\n", static_cast<unsigned>(strlen(out)));
+    client.print("\r\n");
+    client.print(out);
+    return;
+  }
+
+  httpWriteSimple(client, "404 Not Found", "text/plain; charset=utf-8", "not found\n");
+}
+
+static void httpTask(void* /*param*/) {
+  WiFiServer server(80);
+  server.begin();
+  logbuf::printf("http listening on %s:%u\n", WiFi.localIP().toString().c_str(),
+                 static_cast<unsigned>(80));
+
+  for (;;) {
+    WiFiClient client = server.available();
+    if (!client) {
+      delay(10);
+      continue;
+    }
+    httpHandleClient(client);
+    client.stop();
   }
 }
 
 void rotator_app_setup() {
   Serial.begin(115200);
-  Serial.println("Starting RS485 Setup");
+  logbuf::init();
+  logbuf::println("Starting RS485 Setup");
 
   g_rs485_mutex = xSemaphoreCreateMutex();
 
   if (!kRs485AutoDirection) {
-    Serial.println(" -RS485 Pin Based Direction");
+    logbuf::println(" -RS485 Pin Based Direction");
     pinMode(kRs485DeRePin, OUTPUT);
     digitalWrite(kRs485DeRePin, LOW);
-    Serial.printf(" -RS485 DE/RE GPIO %d\n", kRs485DeRePin);
+    logbuf::printf(" -RS485 DE/RE GPIO %d\n", kRs485DeRePin);
   }
-  Serial.printf(" -RS485 Serial Setup UART%lu RX GPIO %d TX GPIO %d @ %lu baud\n",
-                static_cast<unsigned long>(kRsSerialPortNum), kRs485RxPin, kRs485TxPin,
-                static_cast<unsigned long>(kRs485Baud));
+  logbuf::printf(" -RS485 Serial Setup UART%lu RX GPIO %d TX GPIO %d @ %lu baud\n",
+                 static_cast<unsigned long>(kRsSerialPortNum), kRs485RxPin, kRs485TxPin,
+                 static_cast<unsigned long>(kRs485Baud));
   Rs485.begin(kRs485Baud, SERIAL_8N1, kRs485RxPin, kRs485TxPin);
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("WiFi connecting");
+  logbuf::printf("WiFi connecting");
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
-    Serial.print(".");
+    logbuf::printf(".");
   }
-  Serial.printf("\nWiFi OK, IP %s\n", WiFi.localIP().toString().c_str());
+  logbuf::printf("\nWiFi OK, IP %s\n", WiFi.localIP().toString().c_str());
 
-  Serial.println("Start Control Task");
+  logbuf::println("Start Control Task");
   xTaskCreate(controlTask, "rotctl", 4096, nullptr, 5, nullptr);
 
-  tcpLoop();
+  logbuf::println("Start TCP rotctld Task");
+  xTaskCreate(tcpTask, "rotctld", 8192, nullptr, 4, nullptr);
+
+  logbuf::println("Start HTTP Task");
+  xTaskCreate(httpTask, "http", 8192, nullptr, 3, nullptr);
 }
 
 void rotator_app_loop() {}
