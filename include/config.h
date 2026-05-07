@@ -16,10 +16,10 @@ static constexpr uint16_t kRotctldPort = 4533;
 // RS485 UART
 static constexpr uint32_t kRsSerialPortNum = 1;
 // RS485 UART pins (adjust to your wiring)
-static constexpr int kRs485RxPin  = 6;
-static constexpr int kRs485TxPin  = 7;
+static constexpr int kRs485RxPin  = RX_PIN;
+static constexpr int kRs485TxPin  = TX_PIN;
 // If your RS485 transceiver is auto-direction (no DE/RE pin exposed), set this true.
-static constexpr bool kRs485AutoDirection = false;
+static constexpr bool kRs485AutoDirection = AUTO_DIRECTION;
 // Direction control pin (only used when kRs485AutoDirection == false).
 // ESP32 Arduino pin numbers are GPIO numbers; avoid Dn board aliases on ESP32-C3.
 static constexpr int kRs485DeRePin = 5; // HIGH = transmit (MAX485 DE+RE)
