@@ -8,7 +8,9 @@
 // NOTE: This file is the single source of truth (PlatformIO-only project).
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <WiFi.h>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -53,6 +55,135 @@ static volatile bool g_estop = false;
 static int g_move_dir = 0;
 static int g_move_speed = 50;
 static int g_last_move_speed = 50;
+
+static portMUX_TYPE g_el_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
+static float g_cfg_elevation_scale = kElevationUserScaleDefault;
+static float g_cfg_elevation_offset_deg = kElevationUserOffsetDegDefault;
+static float g_cfg_elevation_min_deg = kElevationMinDegDefault;
+static float g_cfg_elevation_max_deg = kElevationMaxDegDefault;
+static bool g_cfg_pelco_tilt_cmd_invert = false;
+static float g_cfg_park_az_deg = kParkAzimuth;
+static float g_cfg_park_el_deg = kParkElevation;
+
+static constexpr const char kPrefNamespace[] = "rotcfg";
+
+static float deviceElToUserEl(float elDevice) {
+  float scale = 1.0f;
+  float off = 0.0f;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  scale = g_cfg_elevation_scale;
+  off = g_cfg_elevation_offset_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return scale * elDevice + off;
+}
+
+// Inverse of deviceElToUserEl when |scale|==1: el_device = scale * (el_user - offset).
+static float userElToDeviceEl(float elUser) {
+  float scale = 1.0f;
+  float off = 0.0f;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  scale = g_cfg_elevation_scale;
+  off = g_cfg_elevation_offset_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return scale * (elUser - off);
+}
+
+static float clampUserEl(float el) {
+  float lo = kElevationMinDegDefault;
+  float hi = kElevationMaxDegDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  lo = g_cfg_elevation_min_deg;
+  hi = g_cfg_elevation_max_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  if (el < lo) return lo;
+  if (el > hi) return hi;
+  return el;
+}
+
+static bool pelcoTiltUpMeansUserElIncreases() {
+  float s = 1.0f;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  s = g_cfg_elevation_scale;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return s > 0.0f;
+}
+
+static bool pelcoTiltCmdInvert() {
+  bool v = false;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  v = g_cfg_pelco_tilt_cmd_invert;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return v;
+}
+
+// Swap Pelco tilt up/down bits (mount/wiring vs driver convention).
+static void pelcoMaybeSwapTiltCmd(uint8_t& cmd2) {
+  if (!pelcoTiltCmdInvert()) return;
+  if (cmd2 & kPelcoTiltUp) {
+    cmd2 = static_cast<uint8_t>(cmd2 & static_cast<uint8_t>(~kPelcoTiltUp));
+    cmd2 = static_cast<uint8_t>(cmd2 | kPelcoTiltDown);
+  } else if (cmd2 & kPelcoTiltDown) {
+    cmd2 = static_cast<uint8_t>(cmd2 & static_cast<uint8_t>(~kPelcoTiltDown));
+    cmd2 = static_cast<uint8_t>(cmd2 | kPelcoTiltUp);
+  }
+}
+
+static void loadElCfgFromPrefs() {
+  Preferences prefs;
+  if (!prefs.begin(kPrefNamespace, true)) {
+    logbuf::println("rotcfg: NVS open failed, using elevation defaults");
+    return;
+  }
+  g_cfg_elevation_scale = prefs.getFloat("el_scale", kElevationUserScaleDefault);
+  g_cfg_elevation_offset_deg = prefs.getFloat("el_off", kElevationUserOffsetDegDefault);
+  g_cfg_elevation_min_deg = prefs.getFloat("el_min", kElevationMinDegDefault);
+  g_cfg_elevation_max_deg = prefs.getFloat("el_max", kElevationMaxDegDefault);
+
+  if (fabsf(fabsf(g_cfg_elevation_scale) - 1.0f) > 0.05f) {
+    g_cfg_elevation_scale = kElevationUserScaleDefault;
+  } else {
+    g_cfg_elevation_scale = (g_cfg_elevation_scale >= 0.0f) ? 1.0f : -1.0f;
+  }
+  if (g_cfg_elevation_min_deg >= g_cfg_elevation_max_deg) {
+    g_cfg_elevation_min_deg = kElevationMinDegDefault;
+    g_cfg_elevation_max_deg = kElevationMaxDegDefault;
+  }
+  g_cfg_pelco_tilt_cmd_invert = prefs.getBool("tilt_inv", false);
+  g_cfg_park_az_deg = prefs.getFloat("park_az", kParkAzimuth);
+  g_cfg_park_el_deg = prefs.getFloat("park_el", kParkElevation);
+  prefs.end();
+  logbuf::printf(
+      "rotcfg: el scale=%.0f offset=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f\n",
+      static_cast<double>(g_cfg_elevation_scale), static_cast<double>(g_cfg_elevation_offset_deg),
+      static_cast<double>(g_cfg_elevation_min_deg), static_cast<double>(g_cfg_elevation_max_deg),
+      g_cfg_pelco_tilt_cmd_invert ? 1 : 0, static_cast<double>(g_cfg_park_az_deg),
+      static_cast<double>(g_cfg_park_el_deg));
+}
+
+static void persistElCfgToPrefs() {
+  Preferences prefs;
+  if (!prefs.begin(kPrefNamespace, false)) {
+    logbuf::println("rotcfg: NVS write open failed");
+    return;
+  }
+  prefs.putFloat("el_scale", g_cfg_elevation_scale);
+  prefs.putFloat("el_off", g_cfg_elevation_offset_deg);
+  prefs.putFloat("el_min", g_cfg_elevation_min_deg);
+  prefs.putFloat("el_max", g_cfg_elevation_max_deg);
+  prefs.putBool("tilt_inv", g_cfg_pelco_tilt_cmd_invert);
+  prefs.putFloat("park_az", g_cfg_park_az_deg);
+  prefs.putFloat("park_el", g_cfg_park_el_deg);
+  prefs.end();
+}
+
+static void clampLiveElStateToLimits() {
+  g_el = clampUserEl(g_el);
+  g_target_el = clampUserEl(g_target_el);
+}
+
+static bool jsonKeyPresent(const String& body, const char* key) {
+  return body.indexOf(key) >= 0;
+}
 
 static float normalizeAzError(float target, float current) {
   float e = target - current;
@@ -166,14 +297,28 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   outAzDeg = fmodf(static_cast<float>(panRaw) / static_cast<float>(kPelcoAngleScale) + 360.0f, 360.0f);
 
   const float tiltDeg = pelcoRawAngleToSignedDeg(tiltRaw);
-  outElDeg = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
+  const float elDevice = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
+  outElDeg = deviceElToUserEl(elDevice);
 
-  logbuf::printf("pelco pos raw pan=%u tilt=%u signed_tilt=%.2f -> az=%.2f el=%.2f\n",
-                 static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw),
-                 static_cast<double>(tiltDeg), static_cast<double>(outAzDeg),
-                 static_cast<double>(outElDeg));
+  logbuf::printf(
+      "pelco pos raw pan=%u tilt=%u signed_tilt=%.2f el_dev=%.2f el_user=%.2f az=%.2f\n",
+      static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw), static_cast<double>(tiltDeg),
+      static_cast<double>(elDevice), static_cast<double>(outElDeg), static_cast<double>(outAzDeg));
   return true;
 }
+
+// Refresh g_az / g_el from the head so closed-loop error uses the same user-space frame as jog/goto
+// (scale/offset applied inside pelcoDQueryPosition). Best-effort if the query fails.
+static void trySyncGimbalFromDevice() {
+  float az = g_az;
+  float el = g_el;
+  if (!pelcoDQueryPosition(az, el)) return;
+  g_az = az;
+  g_el = el;
+}
+
+static void applyTarget(float az, float el);
+static void applyParkTarget();
 
 static void pelcoSend(uint8_t cmd1, uint8_t cmd2, uint8_t data1, uint8_t data2) {
   if (kPelcoProtocol == PelcoProtocol::P) {
@@ -241,10 +386,10 @@ static void applyJogPelco(int dir, int speed1to100) {
   }
 
   if (dir & kMoveUp) {
-    cmd2 |= kPelcoTiltUp;
+    cmd2 |= pelcoTiltUpMeansUserElIncreases() ? kPelcoTiltUp : kPelcoTiltDown;
     tilt = sp;
   } else if (dir & kMoveDown) {
-    cmd2 |= kPelcoTiltDown;
+    cmd2 |= pelcoTiltUpMeansUserElIncreases() ? kPelcoTiltDown : kPelcoTiltUp;
     tilt = sp;
   }
 
@@ -252,6 +397,7 @@ static void applyJogPelco(int dir, int speed1to100) {
     pelcoStopOnce();
     return;
   }
+  pelcoMaybeSwapTiltCmd(cmd2);
   g_stop_sent = false;
   pelcoSend(0x00, cmd2, pan, tilt);
 }
@@ -264,6 +410,9 @@ static void controlTask(void* /*param*/) {
   float last_az = g_az;
   float last_el = g_el;
   uint32_t query_fail_count = 0;
+  float prev_track_target_az = 0.0f;
+  float prev_track_target_el = 0.0f;
+  bool prev_track_valid = false;
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(kControlPeriodMs));
     const float dt = static_cast<float>(kControlPeriodMs) / 1000.0f;
@@ -282,18 +431,36 @@ static void controlTask(void* /*param*/) {
       }
       if (g_move_dir & kMoveUp) {
         g_el += elrate * dt;
-        if (g_el > 90.0f) g_el = 90.0f;
       }
       if (g_move_dir & kMoveDown) {
         g_el -= elrate * dt;
-        if (g_el < 0.0f) g_el = 0.0f;
+      }
+      if (g_move_dir & (kMoveUp | kMoveDown)) {
+        g_el = clampUserEl(g_el);
       }
       continue;
     }
 
     if (!g_has_target || g_stopped) {
+      prev_track_valid = false;
       pelcoStopOnce();
       continue;
+    }
+
+    const uint32_t now_ms = millis();
+
+    // Arm failsafe timers from a fresh baseline whenever the *commanded* target changes
+    // (or we re-enter tracking). Otherwise last_pos_change_ms can stay old from hours
+    // of idle while last_az/el still match g_az/el — "no progress" trips immediately.
+    if (!prev_track_valid || fabsf(normalizeAzError(g_target_az, prev_track_target_az)) > 0.01f ||
+        fabsf(g_target_el - prev_track_target_el) > 0.01f) {
+      last_pos_change_ms = now_ms;
+      last_az = g_az;
+      last_el = g_el;
+      prev_track_target_az = g_target_az;
+      prev_track_target_el = g_target_el;
+      prev_track_valid = true;
+      query_fail_count = 0;
     }
 
     // During target tracking, avoid querying RS485 every control tick. If the head
@@ -301,7 +468,6 @@ static void controlTask(void* /*param*/) {
     // system and trigger watchdog resets.
     //
     // Query at a lower rate and detect "no progress" to fail-safe stop.
-    const uint32_t now_ms = millis();
     if (now_ms - last_pos_query_ms >= 500) {
       last_pos_query_ms = now_ms;
       float az = g_az, el = g_el;
@@ -376,25 +542,25 @@ static void controlTask(void* /*param*/) {
           fminf(static_cast<float>(kMaxPanTiltSpeed), fabsf(err_az) * 2.0f));
       if (pan_sp < 1) pan_sp = 1;
       cmd2 |= (step_az > 0.0f) ? kPelcoPanRight : kPelcoPanLeft;
-      g_az += step_az;
-      while (g_az >= 360.0f) g_az -= 360.0f;
-      while (g_az < 0.0f) g_az += 360.0f;
     }
 
     if (fabsf(step_el) > 0.0f) {
       tilt_sp = static_cast<uint8_t>(
           fminf(static_cast<float>(kMaxPanTiltSpeed), fabsf(err_el) * 2.0f));
       if (tilt_sp < 1) tilt_sp = 1;
-      cmd2 |= (step_el > 0.0f) ? kPelcoTiltUp : kPelcoTiltDown;
-      g_el += step_el;
-      if (g_el < 0.0f) g_el = 0.0f;
-      if (g_el > 90.0f) g_el = 90.0f;
+      const bool tiltUpCmd =
+          (step_el > 0.0f) ? pelcoTiltUpMeansUserElIncreases() : !pelcoTiltUpMeansUserElIncreases();
+      cmd2 |= tiltUpCmd ? kPelcoTiltUp : kPelcoTiltDown;
     }
 
+    // Do not integrate g_az / g_el here: position must come from pelcoDQueryPosition only.
+    // Open-loop integration made err_az/err_el hit the epsilon threshold in software long
+    // before the head moved (e.g. +10° step stopping after ~2°).
     if (cmd2 == 0) {
       pelcoStopOnce();
     } else {
       g_stop_sent = false;
+      pelcoMaybeSwapTiltCmd(cmd2);
       pelcoSend(0x00, cmd2, pan_sp, tilt_sp);
     }
   }
@@ -455,12 +621,18 @@ static bool parseMoveArgs(const String& args, int& dir, int& speed) {
 
 static void writeDumpState(WiFiClient& client) {
   // Matches Hamlib dump_state / netrotctl_open expectations (rotctl_parse.c).
+  float lo = kElevationMinDegDefault;
+  float hi = kElevationMaxDegDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  lo = g_cfg_elevation_min_deg;
+  hi = g_cfg_elevation_max_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
   client.print("1\n");
   client.printf("%d\n", kHamlibDumpStateModel);
   client.printf("min_az=%lf\n", static_cast<double>(kDumpStateMinAz));
   client.printf("max_az=%lf\n", static_cast<double>(kDumpStateMaxAz));
-  client.printf("min_el=%lf\n", static_cast<double>(kDumpStateMinEl));
-  client.printf("max_el=%lf\n", static_cast<double>(kDumpStateMaxEl));
+  client.printf("min_el=%lf\n", static_cast<double>(lo));
+  client.printf("max_el=%lf\n", static_cast<double>(hi));
   client.print("south_zero=0\n");
   client.print("rot_type=AzEl\n");
   client.print("done\n");
@@ -524,13 +696,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         return;
       }
       az = fmodf(az + 3600.0f, 360.0f);
-      if (el < 0.0f) el = 0.0f;
-      if (el > 90.0f) el = 90.0f;
-      g_move_dir = 0;
-      g_target_az = az;
-      g_target_el = el;
-      g_has_target = true;
-      g_stopped = false;
+      applyTarget(az, el);
       sendRprt(client, kRigOk);
       return;
     }
@@ -563,11 +729,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       return;
     }
     if (name == "park") {
-      g_move_dir = 0;
-      g_target_az = kParkAzimuth;
-      g_target_el = kParkElevation;
-      g_has_target = true;
-      g_stopped = false;
+      applyParkTarget();
       sendRprt(client, kRigOk);
       return;
     }
@@ -595,13 +757,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         return;
       }
       az = fmodf(az + 3600.0f, 360.0f);
-      if (el < 0.0f) el = 0.0f;
-      if (el > 90.0f) el = 90.0f;
-      g_move_dir = 0;
-      g_target_az = az;
-      g_target_el = el;
-      g_has_target = true;
-      g_stopped = false;
+      applyTarget(az, el);
       sendRprt(client, kRigOk);
       return;
     }
@@ -653,11 +809,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         sendRprt(client, kRigEinval);
         return;
       }
-      g_move_dir = 0;
-      g_target_az = kParkAzimuth;
-      g_target_el = kParkElevation;
-      g_has_target = true;
-      g_stopped = false;
+      applyParkTarget();
       sendRprt(client, kRigOk);
       return;
 
@@ -753,14 +905,27 @@ static void httpWriteProgmem(WiFiClient& client, const char* status, const char*
 }
 
 static void applyTarget(float az, float el) {
+  trySyncGimbalFromDevice();
   az = fmodf(az + 3600.0f, 360.0f);
-  if (el < 0.0f) el = 0.0f;
-  if (el > 90.0f) el = 90.0f;
+  el = clampUserEl(el);
+  logbuf::printf("applyTarget az=%.2f el_user=%.2f (Pelco el_device~%.2f)\n",
+                 static_cast<double>(az), static_cast<double>(el),
+                 static_cast<double>(userElToDeviceEl(el)));
   g_move_dir = 0;
   g_target_az = az;
   g_target_el = el;
   g_has_target = true;
   g_stopped = false;
+}
+
+static void applyParkTarget() {
+  float paz = kParkAzimuth;
+  float pel = kParkElevation;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  paz = g_cfg_park_az_deg;
+  pel = g_cfg_park_el_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  applyTarget(paz, pel);
 }
 
 static bool parseJsonNumber(const String& body, const char* key, float& out) {
@@ -782,6 +947,54 @@ static bool parseJsonNumber(const String& body, const char* key, float& out) {
   }
   if (j <= i) return false;
   out = body.substring(i, j).toFloat();
+  return true;
+}
+
+// Parses only keys like "az": / "el": so longer keys (el_min_deg) cannot steal the match.
+static bool parseJsonColonNumber(const String& body, const char* keyColon, float& out) {
+  const int k = body.indexOf(keyColon);
+  if (k < 0) return false;
+  int i = k + static_cast<int>(strlen(keyColon));
+  while (i < (int)body.length() &&
+         std::isspace(static_cast<unsigned char>(body[i])))
+    i++;
+  int j = i;
+  while (j < (int)body.length()) {
+    const char ch = body[j];
+    if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E') {
+      j++;
+      continue;
+    }
+    break;
+  }
+  if (j <= i) return false;
+  out = body.substring(i, j).toFloat();
+  return true;
+}
+
+static bool parseJsonBoolField(const String& body, const char* key, bool& out, bool& found) {
+  found = false;
+  const int k = body.indexOf(key);
+  if (k < 0) return true;
+  found = true;
+  const int c = body.indexOf(':', k);
+  if (c < 0) return false;
+  int i = c + 1;
+  while (i < (int)body.length() && std::isspace(static_cast<unsigned char>(body[i]))) i++;
+  if (i >= (int)body.length()) return false;
+  String tail = body.substring(i);
+  tail.trim();
+  String tl = tail;
+  tl.toLowerCase();
+  if (tl.startsWith("true")) {
+    out = true;
+    return true;
+  }
+  if (tl.startsWith("false")) {
+    out = false;
+    return true;
+  }
+  out = (tail.toFloat() != 0.0f);
   return true;
 }
 
@@ -862,18 +1075,213 @@ static void httpHandleClient(WiFiClient& client) {
     return;
   }
 
+  if (method == "GET" && path == "/api/config") {
+    char buf[320];
+    float scale = 1.0f;
+    float off = 0.0f;
+    float lo = kElevationMinDegDefault;
+    float hi = kElevationMaxDegDefault;
+    bool tilt_inv = false;
+    float park_az = kParkAzimuth;
+    float park_el = kParkElevation;
+    portENTER_CRITICAL(&g_el_cfg_mux);
+    scale = g_cfg_elevation_scale;
+    off = g_cfg_elevation_offset_deg;
+    lo = g_cfg_elevation_min_deg;
+    hi = g_cfg_elevation_max_deg;
+    tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    park_az = g_cfg_park_az_deg;
+    park_el = g_cfg_park_el_deg;
+    portEXIT_CRITICAL(&g_el_cfg_mux);
+    snprintf(
+        buf, sizeof(buf),
+        "{\"ok\":true,\"el_scale\":%.0f,\"el_offset_deg\":%.2f,\"el_min_deg\":%.2f,\"el_max_deg\":%.2f,"
+        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f}\n",
+        static_cast<double>(scale), static_cast<double>(off), static_cast<double>(lo),
+        static_cast<double>(hi), tilt_inv ? "true" : "false", static_cast<double>(park_az),
+        static_cast<double>(park_el));
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
+    return;
+  }
+
+  if (method == "POST" && path == "/api/config") {
+    String body = httpReadBody(client, contentLength);
+    float scale = kElevationUserScaleDefault;
+    float off = kElevationUserOffsetDegDefault;
+    float lo = kElevationMinDegDefault;
+    float hi = kElevationMaxDegDefault;
+    bool tilt_inv = false;
+    float park_az = kParkAzimuth;
+    float park_el = kParkElevation;
+    portENTER_CRITICAL(&g_el_cfg_mux);
+    scale = g_cfg_elevation_scale;
+    off = g_cfg_elevation_offset_deg;
+    lo = g_cfg_elevation_min_deg;
+    hi = g_cfg_elevation_max_deg;
+    tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    park_az = g_cfg_park_az_deg;
+    park_el = g_cfg_park_el_deg;
+    portEXIT_CRITICAL(&g_el_cfg_mux);
+
+    bool any = false;
+    if (jsonKeyPresent(body, "\"el_scale\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"el_scale\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (fabsf(fabsf(v) - 1.0f) > 0.05f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_scale\"}\n");
+        return;
+      }
+      scale = (v >= 0.0f) ? 1.0f : -1.0f;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"el_offset_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"el_offset_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < -90.0f || v > 90.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_offset\"}\n");
+        return;
+      }
+      off = v;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"el_min_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"el_min_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < -90.0f || v > 90.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_min\"}\n");
+        return;
+      }
+      lo = v;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"el_max_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"el_max_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < -90.0f || v > 90.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_max\"}\n");
+        return;
+      }
+      hi = v;
+      any = true;
+    }
+
+    bool tilt_found = false;
+    if (!parseJsonBoolField(body, "\"tilt_cmd_invert\"", tilt_inv, tilt_found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (tilt_found) any = true;
+
+    if (jsonKeyPresent(body, "\"park_az_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"park_az_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      park_az = fmodf(v + 3600.0f, 360.0f);
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"park_el_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"park_el_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < -90.0f || v > 90.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_park_el\"}\n");
+        return;
+      }
+      park_el = v;
+      any = true;
+    }
+
+    if (!any) {
+      httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                      "{\"ok\":true,\"note\":\"no_keys\"}\n");
+      return;
+    }
+    if (lo >= hi) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_range\"}\n");
+      return;
+    }
+
+    portENTER_CRITICAL(&g_el_cfg_mux);
+    g_cfg_elevation_scale = scale;
+    g_cfg_elevation_offset_deg = off;
+    g_cfg_elevation_min_deg = lo;
+    g_cfg_elevation_max_deg = hi;
+    g_cfg_pelco_tilt_cmd_invert = tilt_inv;
+    g_cfg_park_az_deg = park_az;
+    g_cfg_park_el_deg = park_el;
+    portEXIT_CRITICAL(&g_el_cfg_mux);
+    persistElCfgToPrefs();
+    clampLiveElStateToLimits();
+    logbuf::printf(
+        "http config saved: scale=%.0f off=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f\n",
+        static_cast<double>(scale), static_cast<double>(off), static_cast<double>(lo),
+        static_cast<double>(hi), tilt_inv ? 1 : 0, static_cast<double>(park_az),
+        static_cast<double>(park_el));
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
   if (method == "GET" && path == "/api/status") {
-    // Lightweight JSON. (No auth, LAN-only assumption.)
-    char buf[256];
+    char buf[512];
     const float az = g_az;
     const float el = g_el;
-    const int n = snprintf(buf, sizeof(buf),
-                           "{\"az\":%.2f,\"el\":%.2f,\"target_az\":%.2f,\"target_el\":%.2f,"
-                           "\"has_target\":%s,\"stopped\":%s,\"jogging\":%s,\"estop\":%s}\n",
-                           static_cast<double>(az), static_cast<double>(el),
-                           static_cast<double>(g_target_az), static_cast<double>(g_target_el),
-                           g_has_target ? "true" : "false", g_stopped ? "true" : "false",
-                           (g_move_dir != 0) ? "true" : "false", g_estop ? "true" : "false");
+    float lo = kElevationMinDegDefault;
+    float hi = kElevationMaxDegDefault;
+    float scale = 1.0f;
+    float off = 0.0f;
+    bool tilt_inv = false;
+    float park_az = kParkAzimuth;
+    float park_el = kParkElevation;
+    portENTER_CRITICAL(&g_el_cfg_mux);
+    lo = g_cfg_elevation_min_deg;
+    hi = g_cfg_elevation_max_deg;
+    scale = g_cfg_elevation_scale;
+    off = g_cfg_elevation_offset_deg;
+    tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    park_az = g_cfg_park_az_deg;
+    park_el = g_cfg_park_el_deg;
+    portEXIT_CRITICAL(&g_el_cfg_mux);
+    const int n = snprintf(
+        buf, sizeof(buf),
+        "{\"az\":%.2f,\"el\":%.2f,\"target_az\":%.2f,\"target_el\":%.2f,"
+        "\"has_target\":%s,\"stopped\":%s,\"jogging\":%s,\"estop\":%s,"
+        "\"el_min\":%.2f,\"el_max\":%.2f,\"el_scale\":%.0f,\"el_offset\":%.2f,"
+        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f}\n",
+        static_cast<double>(az), static_cast<double>(el), static_cast<double>(g_target_az),
+        static_cast<double>(g_target_el), g_has_target ? "true" : "false",
+        g_stopped ? "true" : "false", (g_move_dir != 0) ? "true" : "false", g_estop ? "true" : "false",
+        static_cast<double>(lo), static_cast<double>(hi), static_cast<double>(scale),
+        static_cast<double>(off), tilt_inv ? "true" : "false", static_cast<double>(park_az),
+        static_cast<double>(park_el));
     (void)n;
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
@@ -904,7 +1312,7 @@ static void httpHandleClient(WiFiClient& client) {
     }
 
     if (path == "/api/park") {
-      applyTarget(0.0f, 0.0f);
+      applyParkTarget();
       httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
       return;
     }
@@ -913,13 +1321,14 @@ static void httpHandleClient(WiFiClient& client) {
 
     if (path == "/api/goto") {
       float az = 0.0f, el = 0.0f;
-      if (!parseJsonNumber(body, "\"az\"", az) || !parseJsonNumber(body, "\"el\"", el)) {
+      if (!parseJsonColonNumber(body, "\"az\":", az) || !parseJsonColonNumber(body, "\"el\":", el)) {
         logbuf::printf("http goto bad_json body=%s\n", body.c_str());
         httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
                         "{\"ok\":false,\"error\":\"bad_json\"}\n");
         return;
       }
-      logbuf::printf("http goto az=%.2f el=%.2f\n", static_cast<double>(az), static_cast<double>(el));
+      logbuf::printf("http goto az=%.2f el_user=%.2f (absolute)\n", static_cast<double>(az),
+                     static_cast<double>(el));
       applyTarget(az, el);
       httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
       return;
@@ -1028,6 +1437,8 @@ void rotator_app_setup() {
     logbuf::printf(".");
   }
   logbuf::printf("\nWiFi OK, IP %s\n", WiFi.localIP().toString().c_str());
+
+  loadElCfgFromPrefs();
 
   logbuf::println("Start Control Task");
   xTaskCreate(controlTask, "rotctl", 4096, nullptr, 5, nullptr);

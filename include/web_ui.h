@@ -96,7 +96,7 @@ static const char kIndexHtml[] = R"HTML(
             <div class="bar"><div id="azBar" style="width:0%"></div></div>
           </div>
           <div>
-            <div class="muted">Elevation (deg)</div>
+            <div class="muted">Elevation (deg) <span id="elRangeText"></span></div>
             <div class="val" id="elVal">--</div>
             <div class="bar"><div id="elBar" style="width:0%"></div></div>
           </div>
@@ -145,7 +145,7 @@ static const char kIndexHtml[] = R"HTML(
             <input id="gotoAz" type="number" step="0.1" placeholder="0.0" />
           </div>
           <div>
-            <div class="muted">Elevation (0..90)</div>
+            <div class="muted">Elevation — absolute user ° (same as rotctl)</div>
             <input id="gotoEl" type="number" step="0.1" placeholder="0.0" />
           </div>
         </div>
@@ -153,6 +153,47 @@ static const char kIndexHtml[] = R"HTML(
           <button id="gotoBtn" class="btn primary" style="flex:1">Go To</button>
           <button id="parkBtn" class="btn" style="flex:1">Park (0,0)</button>
         </div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="card" style="grid-column:1/-1">
+        <h2>Elevation calibration (NVS)</h2>
+        <div class="grid2">
+          <div>
+            <div class="muted">Scale (1 or −1)</div>
+            <input id="cfgScale" type="number" step="1" placeholder="1" />
+          </div>
+          <div>
+            <div class="muted">Offset (deg)</div>
+            <input id="cfgOff" type="number" step="0.1" placeholder="0" />
+          </div>
+          <div>
+            <div class="muted">Min el (deg)</div>
+            <input id="cfgMin" type="number" step="0.1" placeholder="-20" />
+          </div>
+          <div>
+            <div class="muted">Max el (deg)</div>
+            <input id="cfgMax" type="number" step="0.1" placeholder="70" />
+          </div>
+          <div>
+            <div class="muted">Invert Pelco tilt wires (0/1)</div>
+            <input id="cfgTiltInv" type="number" step="1" min="0" max="1" placeholder="0" />
+          </div>
+          <div>
+            <div class="muted">Park az (user deg)</div>
+            <input id="cfgParkAz" type="number" step="0.1" placeholder="0" />
+          </div>
+          <div>
+            <div class="muted">Park el (user deg)</div>
+            <input id="cfgParkEl" type="number" step="0.1" placeholder="0" />
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
+          <button id="cfgLoadBtn" class="btn" style="flex:1">Load from device</button>
+          <button id="cfgSaveBtn" class="btn primary" style="flex:1">Save to flash</button>
+        </div>
+        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg (user coordinates). Go To uses absolute az/el in the same user frame as rotctl.</div>
       </div>
     </div>
 
@@ -166,12 +207,14 @@ static const char kIndexHtml[] = R"HTML(
     const $ = (id) => document.getElementById(id);
     const connDot = $("connDot"), connText = $("connText");
     const azVal = $("azVal"), elVal = $("elVal"), azBar=$("azBar"), elBar=$("elBar");
+    const elRangeText = $("elRangeText");
     const estopState = $("estopState");
     const estopBtn = $("estopBtn"), estopRelease = $("estopRelease");
     const stopBtn = $("stopBtn");
     const logEl = $("log");
     let logCursor = 0;
     let estop = false;
+    let calibFormSeeded = false;
 
     function stepValue(){
       const r = document.querySelector('input[name="step"]:checked');
@@ -199,14 +242,24 @@ static const char kIndexHtml[] = R"HTML(
         azVal.textContent = s.az.toFixed(2);
         elVal.textContent = s.el.toFixed(2);
         azBar.style.width = ((s.az % 360)/360*100).toFixed(1)+"%";
-        elBar.style.width = (Math.max(0,Math.min(90,s.el))/90*100).toFixed(1)+"%";
+        const elMin = typeof s.el_min === "number" ? s.el_min : -20;
+        const elMax = typeof s.el_max === "number" ? s.el_max : 70;
+        const elSpan = elMax - elMin;
+        const elPct = elSpan > 1e-6 ? ((s.el - elMin) / elSpan * 100) : 0;
+        elBar.style.width = Math.max(0, Math.min(100, elPct)).toFixed(1)+"%";
+        if (elRangeText) elRangeText.textContent = "(range "+elMin.toFixed(0)+"°…"+elMax.toFixed(0)+"°)";
         estop = !!s.estop;
         estopState.textContent = estop ? "ENGAGED" : "OFF";
         estopBtn.classList.toggle("off", !estop);
         setControlsEnabled(!estop);
+        if (!calibFormSeeded) {
+          loadCalibFromStatus(s);
+          calibFormSeeded = true;
+        }
       }catch(e){
         connDot.className = "dot bad";
         connText.textContent = "Offline";
+        calibFormSeeded = false;
       }
     }
 
@@ -241,6 +294,43 @@ static const char kIndexHtml[] = R"HTML(
       await api("/api/goto", {az, el});
     };
     $("parkBtn").onclick = ()=>api("/api/park");
+
+    function loadCalibFromStatus(s){
+      $("cfgScale").value = String(s.el_scale != null ? s.el_scale : 1);
+      $("cfgOff").value = String(s.el_offset != null ? s.el_offset : 0);
+      $("cfgMin").value = String(s.el_min != null ? s.el_min : -20);
+      $("cfgMax").value = String(s.el_max != null ? s.el_max : 70);
+      if ($("cfgTiltInv")) $("cfgTiltInv").value = s.tilt_cmd_invert ? "1" : "0";
+      if ($("cfgParkAz") && s.park_az_deg != null) $("cfgParkAz").value = String(s.park_az_deg);
+      if ($("cfgParkEl") && s.park_el_deg != null) $("cfgParkEl").value = String(s.park_el_deg);
+    }
+    $("cfgLoadBtn").onclick = async ()=>{
+      const res = await fetch("/api/config");
+      if(!res.ok) return;
+      const c = await res.json();
+      if(c.ok){
+        $("cfgScale").value = String(c.el_scale);
+        $("cfgOff").value = String(c.el_offset_deg);
+        $("cfgMin").value = String(c.el_min_deg);
+        $("cfgMax").value = String(c.el_max_deg);
+        if ($("cfgTiltInv")) $("cfgTiltInv").value = c.tilt_cmd_invert ? "1" : "0";
+        if ($("cfgParkAz")) $("cfgParkAz").value = String(c.park_az_deg);
+        if ($("cfgParkEl")) $("cfgParkEl").value = String(c.park_el_deg);
+        calibFormSeeded = true;
+      }
+    };
+    $("cfgSaveBtn").onclick = async ()=>{
+      const body = {
+        el_scale: parseFloat($("cfgScale").value || "1"),
+        el_offset_deg: parseFloat($("cfgOff").value || "0"),
+        el_min_deg: parseFloat($("cfgMin").value || "-20"),
+        el_max_deg: parseFloat($("cfgMax").value || "70"),
+        tilt_cmd_invert: parseInt($("cfgTiltInv").value || "0", 10) !== 0,
+        park_az_deg: parseFloat($("cfgParkAz").value || "0"),
+        park_el_deg: parseFloat($("cfgParkEl").value || "0"),
+      };
+      await api("/api/config", body);
+    };
 
     estopBtn.onclick = ()=>api("/api/estop/on");
     estopRelease.onclick = ()=>api("/api/estop/off");

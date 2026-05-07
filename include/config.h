@@ -40,9 +40,17 @@ static constexpr uint8_t kPelcoAddress = 1;
 static constexpr bool kPelcoQueryPositionOverRs485 = true;
 static constexpr uint32_t kPelcoQueryTimeoutMs = 80;
 static constexpr uint16_t kPelcoAngleScale = 100; // 0.01° resolution -> 100 counts/degree
-// Some Pelco-D PTZs report positive tilt counts as "down"; this unit reports
-// positive tilt counts as the positive elevation angle.
+// Some Pelco-D PTZs report positive tilt counts as "down". Set false if positive
+// Pelco tilt counts correspond to positive el_device (before user mapping below).
+// Antenna vs camera framing is adjusted with kElevationUser* (NVS / HTTP / defaults).
 static constexpr bool kPelcoTiltPositionPositiveIsDown = false;
+
+// User-space elevation: el_user = scale * el_device + offset_deg (defaults; overridden by NVS).
+// el_device = signed Pelco tilt degrees after kPelcoTiltPositionPositiveIsDown.
+static constexpr float kElevationUserScaleDefault = -1.0f;
+static constexpr float kElevationUserOffsetDegDefault = 0.0f;
+static constexpr float kElevationMinDegDefault = -20.0f;
+static constexpr float kElevationMaxDegDefault = 70.0f;
 
 // Open-loop estimated rates (deg/s) — calibrate against your hardware
 static constexpr float kAzRateDegPerSec = 12.0f;
@@ -55,14 +63,14 @@ static constexpr float kAngleEpsilonDeg = 0.5f;
 // Pelco pan/tilt speed 0–63
 static constexpr uint8_t kMaxPanTiltSpeed = 40;
 
-// Hamlib NET rotctl: \dump_state second line (model id) and limits (see netrotctl.c)
+// Hamlib NET rotctl: \dump_state second line (model id) and limits (see netrotctl.c).
+// min_el / max_el are emitted from NVS-backed runtime values, not constants here.
 static constexpr int kHamlibDumpStateModel = 2;
 static constexpr double kDumpStateMinAz = 0.0;
 static constexpr double kDumpStateMaxAz = 360.0;
-static constexpr double kDumpStateMinEl = 0.0;
-static constexpr double kDumpStateMaxEl = 90.0;
 
 static constexpr float kParkAzimuth = 0.0f;
+// Default park elevation in **user** (antenna) degrees; overridden by NVS `park_el` after first save.
 static constexpr float kParkElevation = 0.0f;
 
 static constexpr const char kRotctlGetInfoModel[] = "PTS-3050DZ ESP32";
