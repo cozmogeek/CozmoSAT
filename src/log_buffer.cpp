@@ -34,50 +34,76 @@ void append(const char* s, size_t len) {
   taskEXIT_CRITICAL(&g_mux);
 }
 
-static void emitNoLock(const char* s, size_t len) {
-  // Serial output is not protected by our mux; keep writes small.
-  Serial.write(reinterpret_cast<const uint8_t*>(s), len);
+static void ringAppendLocked(const char* s, size_t len) {
   appendNoLock(s, len);
 }
 
-static void emitDupSummaryIfNeededNoLock(bool force) {
-  if (g_dup_count == 0) return;
-  const uint32_t now = millis();
-  if (!force && (now - g_last_dup_report_ms) < kDupReportPeriodMs) return;
-
-  char msg[128];
-  int n = snprintf(msg, sizeof(msg), "[log] (previous line repeated %lu times)\n",
-                   static_cast<unsigned long>(g_dup_count));
-  if (n > 0) {
-    emitNoLock(msg, static_cast<size_t>(n));
-  }
-  g_dup_count = 0;
-  g_last_dup_report_ms = now;
+static size_t buildDupSummary(char* out, size_t outCap, uint32_t count) {
+  if (!out || outCap == 0) return 0;
+  int n = snprintf(out, outCap, "[log] (previous line repeated %lu times)\n",
+                   static_cast<unsigned long>(count));
+  if (n <= 0) return 0;
+  if (n >= static_cast<int>(outCap)) n = static_cast<int>(outCap) - 1;
+  return static_cast<size_t>(n);
 }
 
 static void emitLineFiltered(const char* line, size_t len) {
   // Only filter complete lines ending with '\n'.
   if (!line || len == 0 || line[len - 1] != '\n') return;
 
+  const uint32_t now = millis();
+  char summary[128];
+  size_t summary_len = 0;
+  bool emit_line = false;
+  bool emit_summary = false;
+
   taskENTER_CRITICAL(&g_mux);
 
   if (g_last_line_len == len && memcmp(g_last_line, line, len) == 0) {
     g_dup_count++;
-    emitDupSummaryIfNeededNoLock(false);
+    if ((now - g_last_dup_report_ms) >= kDupReportPeriodMs) {
+      summary_len = buildDupSummary(summary, sizeof(summary), g_dup_count);
+      if (summary_len > 0) {
+        ringAppendLocked(summary, summary_len);
+        emit_summary = true;
+      }
+      g_dup_count = 0;
+      g_last_dup_report_ms = now;
+    }
     taskEXIT_CRITICAL(&g_mux);
+    if (emit_summary) {
+      Serial.write(reinterpret_cast<const uint8_t*>(summary), summary_len);
+    }
     return;
   }
 
-  // Line changed: emit summary for previous repeats, then the new line.
-  emitDupSummaryIfNeededNoLock(true);
-  emitNoLock(line, len);
+  // Line changed: emit summary for previous repeats (if any), then the new line.
+  if (g_dup_count > 0) {
+    summary_len = buildDupSummary(summary, sizeof(summary), g_dup_count);
+    if (summary_len > 0) {
+      ringAppendLocked(summary, summary_len);
+      emit_summary = true;
+    }
+    g_dup_count = 0;
+  }
+
+  ringAppendLocked(line, len);
+  emit_line = true;
 
   // Track last line (bounded).
   g_last_line_len = (len > sizeof(g_last_line)) ? sizeof(g_last_line) : len;
   memcpy(g_last_line, line, g_last_line_len);
-  g_last_dup_report_ms = millis();
+  g_last_dup_report_ms = now;
 
   taskEXIT_CRITICAL(&g_mux);
+
+  // Serial I/O outside critical section.
+  if (emit_summary) {
+    Serial.write(reinterpret_cast<const uint8_t*>(summary), summary_len);
+  }
+  if (emit_line) {
+    Serial.write(reinterpret_cast<const uint8_t*>(line), len);
+  }
 }
 
 void printf(const char* fmt, ...) {

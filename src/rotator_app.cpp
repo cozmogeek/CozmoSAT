@@ -259,6 +259,11 @@ static void applyJogPelco(int dir, int speed1to100) {
 static void controlTask(void* /*param*/) {
   logbuf::println("ControlTask Begin");
   TickType_t last = xTaskGetTickCount();
+  uint32_t last_pos_query_ms = 0;
+  uint32_t last_pos_change_ms = 0;
+  float last_az = g_az;
+  float last_el = g_el;
+  uint32_t query_fail_count = 0;
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(kControlPeriodMs));
     const float dt = static_cast<float>(kControlPeriodMs) / 1000.0f;
@@ -291,19 +296,59 @@ static void controlTask(void* /*param*/) {
       continue;
     }
 
-    // When positioning (including small UI step moves), keep estimate aligned with
-    // the real PTZ position so we don't prematurely "think" we reached target.
-    // This relies on `kPelcoQueryPositionOverRs485` and is a no-op when disabled.
-    {
+    // During target tracking, avoid querying RS485 every control tick. If the head
+    // is hard-stopped (end stop / jam), continuous query timeouts can starve the
+    // system and trigger watchdog resets.
+    //
+    // Query at a lower rate and detect "no progress" to fail-safe stop.
+    const uint32_t now_ms = millis();
+    if (now_ms - last_pos_query_ms >= 500) {
+      last_pos_query_ms = now_ms;
       float az = g_az, el = g_el;
       if (pelcoDQueryPosition(az, el)) {
+        query_fail_count = 0;
         g_az = az;
         g_el = el;
+      } else {
+        query_fail_count++;
       }
+    }
+
+    // Progress detection: if az/el aren't changing for too long while target
+    // remains far away, stop and clear target.
+    const float da = fabsf(normalizeAzError(g_az, last_az));
+    const float de = fabsf(g_el - last_el);
+    if (da > 0.05f || de > 0.05f) {
+      last_pos_change_ms = now_ms;
+      last_az = g_az;
+      last_el = g_el;
+    } else if (last_pos_change_ms == 0) {
+      last_pos_change_ms = now_ms;
     }
 
     float err_az = normalizeAzError(g_target_az, g_az);
     float err_el = g_target_el - g_el;
+
+    if ((fabsf(err_az) > 2.0f || fabsf(err_el) > 2.0f) &&
+        (now_ms - last_pos_change_ms) > 4000) {
+      logbuf::printf("failsafe: no progress to target (az_err=%.2f el_err=%.2f). stopping.\n",
+                     static_cast<double>(err_az), static_cast<double>(err_el));
+      g_has_target = false;
+      g_stopped = true;
+      pelcoStop();
+      g_stop_sent = true;
+      continue;
+    }
+
+    if (query_fail_count >= 10) {
+      logbuf::printf("failsafe: position query failing. stopping.\n");
+      query_fail_count = 0;
+      g_has_target = false;
+      g_stopped = true;
+      pelcoStop();
+      g_stop_sent = true;
+      continue;
+    }
 
     if (fabsf(err_az) < kAngleEpsilonDeg && fabsf(err_el) < kAngleEpsilonDeg) {
       g_az = g_target_az;
