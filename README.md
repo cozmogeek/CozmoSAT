@@ -38,6 +38,17 @@ rotctl -m 2 -r <device_ip>[:4533]
 - **Jog** (Hamlib `M` command, open-loop): the UI “El ±” / az buttons send **velocity-style** moves; estimated az/el are advanced in software between Pelco queries so indicators stay usable.
 - **Go-to / step / park** (`P`, `\set_pos`, `K`, `\park`, `/api/goto`, `/api/step`, `/api/park`): **absolute** positioning. For example **`/api/step`** reads the head on the bus, adds your step size to the reported az or el, and sets that as the **target**. The control loop drives toward the target using **only RS485-reported** az/el for error (not a fast open-loop integrator), so a **+10°** step means “move until the reported angle is ~10° higher,” not “bump for a short time.”
 
+### Tracking speed tuning (GoTo/Step/Park)
+
+Absolute tracking computes Pelco pan/tilt speeds from the current error:
+
+- `pan_speed ≈ clamp(1..track_max_pan, abs(az_err) * track_kp_pan)`
+- `tilt_speed ≈ clamp(1..track_max_tilt, abs(el_err) * track_kp_tilt)`
+
+Some heads have a deadband where very low commanded speeds do not move the mechanism. If it slows down ~2–4° away and never catches up, raise `track_min_pan` / `track_min_tilt` (e.g. **6–12**) so tracking continues to push through the last few degrees.
+
+Defaults are conservative. If GoTo/Step/Park feels slow or always a few degrees behind, increase `track_max_pan` / `track_max_tilt` first (e.g. **55**), then increase `track_kp_pan` / `track_kp_tilt` (e.g. **4.0**) until it feels responsive without overshoot.
+
 ## Elevation: user space vs Pelco
 
 The head reports **device tilt** (`el_device`). Your **user / antenna elevation** is:
@@ -82,7 +93,7 @@ curl -X POST http://<ip>/api/config -H "Content-Type: application/json" \
   -d "{\"el_scale\":-1,\"el_offset_deg\":0,\"el_min_deg\":-20,\"el_max_deg\":70}"
 ```
 
-**NVS namespace:** `rotcfg`. Keys include: `el_scale`, `el_off`, `el_min`, `el_max`, **`tilt_inv`**, **`park_az`**, **`park_el`**, **`az_endstops`**, **`az_min`**, **`az_max`**.
+**NVS namespace:** `rotcfg`. Keys include: `el_scale`, `el_off`, `el_min`, `el_max`, **`tilt_inv`**, **`park_az`**, **`park_el`**, **`az_endstops`**, **`az_min`**, **`az_max`**, **`trk_max_p`**, **`trk_max_t`**, **`trk_kp_p`**, **`trk_kp_t`**.
 
 `POST /api/config` is accepted **even under e-stop** so limits and offset can be fixed without releasing motion.
 

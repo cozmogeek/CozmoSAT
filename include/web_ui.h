@@ -51,6 +51,8 @@ static const char kIndexHtml[] = R"HTML(
     .btn:disabled{opacity:.45;cursor:not-allowed}
     .btn.primary{border-color:rgba(77,163,255,.55);background:rgba(77,163,255,.15)}
     .btn.danger{border-color:rgba(255,59,59,.55);background:rgba(255,59,59,.15)}
+    .btn.icon{padding:8px 10px;min-width:40px;display:inline-flex;align-items:center;justify-content:center}
+    .btn.icon .icon{font-size:16px;line-height:1}
     .pill{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:999px;
           border:1px solid var(--border);background:#0f1730;font-size:12px}
     .dot{width:9px;height:9px;border-radius:50%}
@@ -76,6 +78,7 @@ static const char kIndexHtml[] = R"HTML(
     .bar>div{height:100%;background:linear-gradient(90deg,var(--accent),#7ad1ff)}
     .log-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
     .log-toolbar h2{margin:0}
+    .collapsed{display:none !important}
   </style>
 </head>
 <body>
@@ -85,6 +88,7 @@ static const char kIndexHtml[] = R"HTML(
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
         <div class="pill"><span class="muted">E-Stop</span>&nbsp;<strong id="estopState">UNKNOWN</strong></div>
+        <button id="cfgToggleBtn" type="button" class="btn icon" title="Config" aria-controls="cfgPanel" aria-expanded="false"><span class="icon">⚙</span></button>
       </div>
     </div>
 
@@ -158,7 +162,7 @@ static const char kIndexHtml[] = R"HTML(
       </div>
     </div>
 
-    <div class="row">
+    <div class="row collapsed" id="cfgPanel">
       <div class="card" style="grid-column:1/-1">
         <h2>Elevation calibration (NVS)</h2>
         <div class="grid2">
@@ -202,12 +206,36 @@ static const char kIndexHtml[] = R"HTML(
             <div class="muted">Az max (deg)</div>
             <input id="cfgAzMax" type="number" step="0.1" placeholder="355" />
           </div>
+          <div>
+            <div class="muted">Track max pan speed (1..63)</div>
+            <input id="cfgTrkMaxPan" type="number" step="1" min="1" max="63" placeholder="55" />
+          </div>
+          <div>
+            <div class="muted">Track max tilt speed (1..63)</div>
+            <input id="cfgTrkMaxTilt" type="number" step="1" min="1" max="63" placeholder="55" />
+          </div>
+          <div>
+            <div class="muted">Track Kp pan</div>
+            <input id="cfgTrkKpPan" type="number" step="0.1" placeholder="4.0" />
+          </div>
+          <div>
+            <div class="muted">Track Kp tilt</div>
+            <input id="cfgTrkKpTilt" type="number" step="0.1" placeholder="4.0" />
+          </div>
+          <div>
+            <div class="muted">Track min pan speed (1..63)</div>
+            <input id="cfgTrkMinPan" type="number" step="1" min="1" max="63" placeholder="6" />
+          </div>
+          <div>
+            <div class="muted">Track min tilt speed (1..63)</div>
+            <input id="cfgTrkMinTilt" type="number" step="1" min="1" max="63" placeholder="6" />
+          </div>
         </div>
         <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
           <button id="cfgLoadBtn" class="btn" style="flex:1">Load from device</button>
           <button id="cfgSaveBtn" class="btn primary" style="flex:1">Save to flash</button>
         </div>
-        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg, az_endstops (bool), az_min_deg, az_max_deg. If az_endstops is enabled, the controller will avoid wrapping through 0° and will constrain absolute tracking to az_min..az_max.</div>
+        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg, az_endstops (bool), az_min_deg, az_max_deg, track_max_pan, track_max_tilt, track_kp_pan, track_kp_tilt. Raise track_max_* and/or track_kp_* to make GoTo/Step/Park move faster.</div>
       </div>
     </div>
 
@@ -228,11 +256,32 @@ static const char kIndexHtml[] = R"HTML(
     const estopState = $("estopState");
     const estopBtn = $("estopBtn"), estopRelease = $("estopRelease");
     const stopBtn = $("stopBtn");
+    const cfgToggleBtn = $("cfgToggleBtn");
+    const cfgPanel = $("cfgPanel");
     const logEl = $("log"), logPauseBtn = $("logPauseBtn");
     let logCursor = 0;
     let logPaused = false;
     let estop = false;
     let calibFormSeeded = false;
+
+    function setCfgPanelOpen(open){
+      if(!cfgPanel || !cfgToggleBtn) return;
+      cfgPanel.classList.toggle("collapsed", !open);
+      cfgToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      try{ localStorage.setItem("cfgPanelOpen", open ? "1" : "0"); }catch(e){}
+    }
+    function getCfgPanelOpenDefault(){
+      try{
+        const v = localStorage.getItem("cfgPanelOpen");
+        if(v === "1") return true;
+        if(v === "0") return false;
+      }catch(e){}
+      return false; // default collapsed
+    }
+    if(cfgToggleBtn && cfgPanel){
+      setCfgPanelOpen(getCfgPanelOpenDefault());
+      cfgToggleBtn.onclick = ()=>setCfgPanelOpen(cfgPanel.classList.contains("collapsed"));
+    }
 
     function syncLogPauseBtn(){
       logPauseBtn.textContent = logPaused ? "Resume log" : "Pause log";
@@ -336,6 +385,12 @@ static const char kIndexHtml[] = R"HTML(
       if ($("cfgAzEnd") && s.az_endstops != null) $("cfgAzEnd").value = s.az_endstops ? "1" : "0";
       if ($("cfgAzMin") && s.az_min != null) $("cfgAzMin").value = String(s.az_min);
       if ($("cfgAzMax") && s.az_max != null) $("cfgAzMax").value = String(s.az_max);
+      if ($("cfgTrkMaxPan") && s.track_max_pan != null) $("cfgTrkMaxPan").value = String(s.track_max_pan);
+      if ($("cfgTrkMaxTilt") && s.track_max_tilt != null) $("cfgTrkMaxTilt").value = String(s.track_max_tilt);
+      if ($("cfgTrkKpPan") && s.track_kp_pan != null) $("cfgTrkKpPan").value = String(s.track_kp_pan);
+      if ($("cfgTrkKpTilt") && s.track_kp_tilt != null) $("cfgTrkKpTilt").value = String(s.track_kp_tilt);
+      if ($("cfgTrkMinPan") && s.track_min_pan != null) $("cfgTrkMinPan").value = String(s.track_min_pan);
+      if ($("cfgTrkMinTilt") && s.track_min_tilt != null) $("cfgTrkMinTilt").value = String(s.track_min_tilt);
     }
     $("cfgLoadBtn").onclick = async ()=>{
       const res = await fetch("/api/config");
@@ -352,6 +407,12 @@ static const char kIndexHtml[] = R"HTML(
         if ($("cfgAzEnd")) $("cfgAzEnd").value = c.az_endstops ? "1" : "0";
         if ($("cfgAzMin")) $("cfgAzMin").value = String(c.az_min_deg);
         if ($("cfgAzMax")) $("cfgAzMax").value = String(c.az_max_deg);
+        if ($("cfgTrkMaxPan")) $("cfgTrkMaxPan").value = String(c.track_max_pan);
+        if ($("cfgTrkMaxTilt")) $("cfgTrkMaxTilt").value = String(c.track_max_tilt);
+        if ($("cfgTrkKpPan")) $("cfgTrkKpPan").value = String(c.track_kp_pan);
+        if ($("cfgTrkKpTilt")) $("cfgTrkKpTilt").value = String(c.track_kp_tilt);
+        if ($("cfgTrkMinPan")) $("cfgTrkMinPan").value = String(c.track_min_pan);
+        if ($("cfgTrkMinTilt")) $("cfgTrkMinTilt").value = String(c.track_min_tilt);
         calibFormSeeded = true;
       }
     };
@@ -367,6 +428,12 @@ static const char kIndexHtml[] = R"HTML(
         az_endstops: parseInt($("cfgAzEnd").value || "1", 10) !== 0,
         az_min_deg: parseFloat($("cfgAzMin").value || "5"),
         az_max_deg: parseFloat($("cfgAzMax").value || "355"),
+        track_max_pan: parseInt($("cfgTrkMaxPan").value || "55", 10),
+        track_max_tilt: parseInt($("cfgTrkMaxTilt").value || "55", 10),
+        track_kp_pan: parseFloat($("cfgTrkKpPan").value || "4.0"),
+        track_kp_tilt: parseFloat($("cfgTrkKpTilt").value || "4.0"),
+        track_min_pan: parseInt($("cfgTrkMinPan").value || "6", 10),
+        track_min_tilt: parseInt($("cfgTrkMinTilt").value || "6", 10),
       };
       await api("/api/config", body);
     };
