@@ -190,12 +190,24 @@ static const char kIndexHtml[] = R"HTML(
             <div class="muted">Park el (user deg)</div>
             <input id="cfgParkEl" type="number" step="0.1" placeholder="0" />
           </div>
+          <div>
+            <div class="muted">Az end-stops enabled (0/1)</div>
+            <input id="cfgAzEnd" type="number" step="1" min="0" max="1" placeholder="1" />
+          </div>
+          <div>
+            <div class="muted">Az min (deg)</div>
+            <input id="cfgAzMin" type="number" step="0.1" placeholder="5" />
+          </div>
+          <div>
+            <div class="muted">Az max (deg)</div>
+            <input id="cfgAzMax" type="number" step="0.1" placeholder="355" />
+          </div>
         </div>
         <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">
           <button id="cfgLoadBtn" class="btn" style="flex:1">Load from device</button>
           <button id="cfgSaveBtn" class="btn primary" style="flex:1">Save to flash</button>
         </div>
-        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg (user coordinates). Go To uses user az/el. The TCP rotctl port uses Hamlib 0…90° elevation on the wire, mapped linearly to el_min…el_max.</div>
+        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg, az_endstops (bool), az_min_deg, az_max_deg. If az_endstops is enabled, the controller will avoid wrapping through 0° and will constrain absolute tracking to az_min..az_max.</div>
       </div>
     </div>
 
@@ -321,6 +333,9 @@ static const char kIndexHtml[] = R"HTML(
       if ($("cfgTiltInv")) $("cfgTiltInv").value = s.tilt_cmd_invert ? "1" : "0";
       if ($("cfgParkAz") && s.park_az_deg != null) $("cfgParkAz").value = String(s.park_az_deg);
       if ($("cfgParkEl") && s.park_el_deg != null) $("cfgParkEl").value = String(s.park_el_deg);
+      if ($("cfgAzEnd") && s.az_endstops != null) $("cfgAzEnd").value = s.az_endstops ? "1" : "0";
+      if ($("cfgAzMin") && s.az_min != null) $("cfgAzMin").value = String(s.az_min);
+      if ($("cfgAzMax") && s.az_max != null) $("cfgAzMax").value = String(s.az_max);
     }
     $("cfgLoadBtn").onclick = async ()=>{
       const res = await fetch("/api/config");
@@ -334,6 +349,9 @@ static const char kIndexHtml[] = R"HTML(
         if ($("cfgTiltInv")) $("cfgTiltInv").value = c.tilt_cmd_invert ? "1" : "0";
         if ($("cfgParkAz")) $("cfgParkAz").value = String(c.park_az_deg);
         if ($("cfgParkEl")) $("cfgParkEl").value = String(c.park_el_deg);
+        if ($("cfgAzEnd")) $("cfgAzEnd").value = c.az_endstops ? "1" : "0";
+        if ($("cfgAzMin")) $("cfgAzMin").value = String(c.az_min_deg);
+        if ($("cfgAzMax")) $("cfgAzMax").value = String(c.az_max_deg);
         calibFormSeeded = true;
       }
     };
@@ -346,6 +364,9 @@ static const char kIndexHtml[] = R"HTML(
         tilt_cmd_invert: parseInt($("cfgTiltInv").value || "0", 10) !== 0,
         park_az_deg: parseFloat($("cfgParkAz").value || "0"),
         park_el_deg: parseFloat($("cfgParkEl").value || "0"),
+        az_endstops: parseInt($("cfgAzEnd").value || "1", 10) !== 0,
+        az_min_deg: parseFloat($("cfgAzMin").value || "5"),
+        az_max_deg: parseFloat($("cfgAzMax").value || "355"),
       };
       await api("/api/config", body);
     };
