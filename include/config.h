@@ -59,15 +59,22 @@ static constexpr float kElRateDegPerSec = 8.0f;
 // Control loop
 static constexpr uint32_t kControlPeriodMs = 100;
 static constexpr float kAngleEpsilonDeg = 0.5f;
+// While jogging (velocity moves), re-sync open-loop az/el from Pelco this often (0 = never).
+static constexpr uint32_t kJogPositionQueryPeriodMs = 150;
+// Tracking: consecutive RS485 position query failures before failsafe stop (100ms cadence → ~4s).
+static constexpr uint32_t kTrackQueryFailLimit = 40;
 
 // Pelco pan/tilt speed 0–63
 static constexpr uint8_t kMaxPanTiltSpeed = 40;
 
-// Hamlib NET rotctl: \dump_state second line (model id) and limits (see netrotctl.c).
-// min_el / max_el are emitted from NVS-backed runtime values, not constants here.
+// Hamlib NET rotctl: \dump_state (see netrotctl.c / rot_set_position range checks).
+// Elevation on the rotctl TCP port is standard Hamlib: 0..90° (above horizon).
+// It is linearly mapped to/from user (antenna) elevation [el_min, el_max] in NVS.
 static constexpr int kHamlibDumpStateModel = 2;
 static constexpr double kDumpStateMinAz = 0.0;
 static constexpr double kDumpStateMaxAz = 360.0;
+static constexpr float kRotctlHamlibElMinDeg = 0.0f;
+static constexpr float kRotctlHamlibElMaxDeg = 90.0f;
 
 static constexpr float kParkAzimuth = 0.0f;
 // Default park elevation in **user** (antenna) degrees; overridden by NVS `park_el` after first save.

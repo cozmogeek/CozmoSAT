@@ -145,7 +145,7 @@ static const char kIndexHtml[] = R"HTML(
             <input id="gotoAz" type="number" step="0.1" placeholder="0.0" />
           </div>
           <div>
-            <div class="muted">Elevation — absolute user ° (same as rotctl)</div>
+            <div class="muted">Elevation — absolute user ° (Hamlib rotctl uses 0…90° mapped to your el_min…el_max)</div>
             <input id="gotoEl" type="number" step="0.1" placeholder="0.0" />
           </div>
         </div>
@@ -193,7 +193,7 @@ static const char kIndexHtml[] = R"HTML(
           <button id="cfgLoadBtn" class="btn" style="flex:1">Load from device</button>
           <button id="cfgSaveBtn" class="btn primary" style="flex:1">Save to flash</button>
         </div>
-        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg (user coordinates). Go To uses absolute az/el in the same user frame as rotctl.</div>
+        <div class="muted" style="margin-top:8px">POST /api/config: el_scale, el_offset_deg, el_min_deg, el_max_deg, tilt_cmd_invert (bool), park_az_deg, park_el_deg (user coordinates). Go To uses user az/el. The TCP rotctl port uses Hamlib 0…90° elevation on the wire, mapped linearly to el_min…el_max.</div>
       </div>
     </div>
 

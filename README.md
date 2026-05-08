@@ -31,7 +31,7 @@ Compatible with **NET rotctl** (Hamlib model **2**), e.g.:
 rotctl -m 2 -r <device_ip>[:4533]
 ```
 
-`\dump_state` reports azimuth limits and **runtime** elevation min/max (from NVS after calibration). Position queries use Pelco-D position read when `kPelcoQueryPositionOverRs485` is true.
+`\dump_state` reports azimuth limits and **Hamlib elevation limits** **0°…90°** (standard “above horizon” range). Internally, those wire values are **linearly mapped** to your calibrated **user** span **`el_min`…`el_max`** from NVS (same as the web UI). Position queries use Pelco-D position read when `kPelcoQueryPositionOverRs485` is true.
 
 ### Absolute targets vs jog
 
@@ -46,7 +46,7 @@ The head reports **device tilt** (`el_device`). Your **user / antenna elevation*
 
 `scale` is **+1** or **−1**. `el_device` already includes the compile-time sign flip [`kPelcoTiltPositionPositiveIsDown`](include/config.h) for Pelco “positive counts mean down” vs “up”.
 
-All **commands**, **get_pos**, the **control loop**, and **Hamlib limits** use **el_user** (and azimuth 0…360°). That is the **same frame** as [`P`](src/rotator_app.cpp) / [`\\set_pos`](src/rotator_app.cpp) and **`/api/goto`**: an elevation of **−20** means “go to **user** −20°,” **not** “nudge 20° from here,” and **not** a raw Pelco count until you map it with scale/offset. Defaults for scale, offset, limits, park pose, and tilt wiring inversion are in `config.h` / **NVS** (see below).
+**HTTP** (`/api/status`, **`/api/goto`**, step/park) and the **control loop** use **el_user** (and azimuth 0…360°). **`rotctl` `p` / `\\get_pos` / `P` / `\\set_pos`** use **Hamlib elevation 0…90°** on the wire: **`0`** maps to **`el_min`**, **`90`** to **`el_max`**, linearly—so rotctl never reports negative elevation. Example: **`el_min = −20`**, **`el_max = 70`** (span 90°) → **user 0°** is **`el_hamlib = (0 − (−20)) / (70 − (−20)) × 90 = 20°`**. Defaults for scale, offset, user limits, park pose, and tilt inversion are in `config.h` / **NVS** (see below).
 
 **Implied Pelco tilt** (degrees) for a commanded user angle: `el_device ≈ scale * (el_user - offset)` when `|scale| = 1`. The serial log line from **`applyTarget`** prints `el_user` and this implied `el_device` for debugging.
 

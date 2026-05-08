@@ -100,6 +100,40 @@ static float clampUserEl(float el) {
   return el;
 }
 
+// --- Hamlib rotctl wire (0..90°) <-> user antenna elevation [el_min, el_max] ---
+static float userElToRotctlEl(float elUser) {
+  float lo = kElevationMinDegDefault;
+  float hi = kElevationMaxDegDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  lo = g_cfg_elevation_min_deg;
+  hi = g_cfg_elevation_max_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  const float rLo = kRotctlHamlibElMinDeg;
+  const float rHi = kRotctlHamlibElMaxDeg;
+  if (!(hi > lo)) return rLo;
+  float t = (elUser - lo) / (hi - lo);
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  return rLo + t * (rHi - rLo);
+}
+
+static float rotctlElToUserEl(float elRotctl) {
+  float lo = kElevationMinDegDefault;
+  float hi = kElevationMaxDegDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  lo = g_cfg_elevation_min_deg;
+  hi = g_cfg_elevation_max_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  const float rLo = kRotctlHamlibElMinDeg;
+  const float rHi = kRotctlHamlibElMaxDeg;
+  if (!(hi > lo)) return clampUserEl(lo);
+  float e = elRotctl;
+  if (e < rLo) e = rLo;
+  if (e > rHi) e = rHi;
+  const float t = (e - rLo) / (rHi - rLo);
+  return clampUserEl(lo + t * (hi - lo));
+}
+
 static bool pelcoTiltUpMeansUserElIncreases() {
   float s = 1.0f;
   portENTER_CRITICAL(&g_el_cfg_mux);
@@ -300,10 +334,16 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   const float elDevice = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
   outElDeg = deviceElToUserEl(elDevice);
 
-  logbuf::printf(
-      "pelco pos raw pan=%u tilt=%u signed_tilt=%.2f el_dev=%.2f el_user=%.2f az=%.2f\n",
-      static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw), static_cast<double>(tiltDeg),
-      static_cast<double>(elDevice), static_cast<double>(outElDeg), static_cast<double>(outAzDeg));
+  // High-rate polls during motion: avoid flooding the debug log.
+  static uint32_t s_last_pelco_pos_log_ms = 0;
+  const uint32_t _t = millis();
+  if (_t - s_last_pelco_pos_log_ms >= 500u) {
+    s_last_pelco_pos_log_ms = _t;
+    logbuf::printf(
+        "pelco pos raw pan=%u tilt=%u signed_tilt=%.2f el_dev=%.2f el_user=%.2f az=%.2f\n",
+        static_cast<unsigned>(panRaw), static_cast<unsigned>(tiltRaw), static_cast<double>(tiltDeg),
+        static_cast<double>(elDevice), static_cast<double>(outElDeg), static_cast<double>(outAzDeg));
+  }
   return true;
 }
 
@@ -413,9 +453,11 @@ static void controlTask(void* /*param*/) {
   float prev_track_target_az = 0.0f;
   float prev_track_target_el = 0.0f;
   bool prev_track_valid = false;
+  uint32_t last_jog_query_ms = 0;
   for (;;) {
     vTaskDelayUntil(&last, pdMS_TO_TICKS(kControlPeriodMs));
     const float dt = static_cast<float>(kControlPeriodMs) / 1000.0f;
+    const uint32_t now_ms = millis();
 
     if (g_move_dir != 0) {
       applyJogPelco(g_move_dir, g_move_speed);
@@ -438,6 +480,10 @@ static void controlTask(void* /*param*/) {
       if (g_move_dir & (kMoveUp | kMoveDown)) {
         g_el = clampUserEl(g_el);
       }
+      if (kJogPositionQueryPeriodMs > 0 && (now_ms - last_jog_query_ms) >= kJogPositionQueryPeriodMs) {
+        last_jog_query_ms = now_ms;
+        (void)pelcoDQueryPosition(g_az, g_el);
+      }
       continue;
     }
 
@@ -446,8 +492,6 @@ static void controlTask(void* /*param*/) {
       pelcoStopOnce();
       continue;
     }
-
-    const uint32_t now_ms = millis();
 
     // Arm failsafe timers from a fresh baseline whenever the *commanded* target changes
     // (or we re-enter tracking). Otherwise last_pos_change_ms can stay old from hours
@@ -463,12 +507,9 @@ static void controlTask(void* /*param*/) {
       query_fail_count = 0;
     }
 
-    // During target tracking, avoid querying RS485 every control tick. If the head
-    // is hard-stopped (end stop / jam), continuous query timeouts can starve the
-    // system and trigger watchdog resets.
-    //
-    // Query at a lower rate and detect "no progress" to fail-safe stop.
-    if (now_ms - last_pos_query_ms >= 500) {
+    // Poll Pelco position every control tick while tracking so reported az/el (HTTP / rotctl `p`)
+    // stay reasonably fresh. A 500ms cadence made clients see frozen coordinates until motion ended.
+    if (now_ms - last_pos_query_ms >= kControlPeriodMs) {
       last_pos_query_ms = now_ms;
       float az = g_az, el = g_el;
       if (pelcoDQueryPosition(az, el)) {
@@ -506,7 +547,7 @@ static void controlTask(void* /*param*/) {
       continue;
     }
 
-    if (query_fail_count >= 10) {
+    if (query_fail_count >= kTrackQueryFailLimit) {
       logbuf::printf("failsafe: position query failing. stopping.\n");
       query_fail_count = 0;
       g_has_target = false;
@@ -578,13 +619,17 @@ static bool parseTwoFloats(const String& args, float& az, float& el) {
   String a = args;
   a.trim();
   fixCommaDecimals(a);
-  int sp = a.indexOf(' ');
-  if (sp < 0) return false;
-  String sa = a.substring(0, sp);
-  String sb = a.substring(sp + 1);
-  sb.trim();
-  int sp2 = sb.indexOf(' ');
-  if (sp2 >= 0) sb = sb.substring(0, sp2);
+  if (a.length() == 0) return false;
+  int i = 0;
+  while (i < (int)a.length() && !std::isspace(static_cast<unsigned char>(a[i]))) i++;
+  if (i >= (int)a.length()) return false;
+  String sa = a.substring(0, i);
+  int j = i;
+  while (j < (int)a.length() && std::isspace(static_cast<unsigned char>(a[j]))) j++;
+  if (j >= (int)a.length()) return false;
+  int k = j;
+  while (k < (int)a.length() && !std::isspace(static_cast<unsigned char>(a[k]))) k++;
+  String sb = a.substring(j, k);
   az = sa.toFloat();
   el = sb.toFloat();
   return true;
@@ -620,19 +665,14 @@ static bool parseMoveArgs(const String& args, int& dir, int& speed) {
 }
 
 static void writeDumpState(WiFiClient& client) {
-  // Matches Hamlib dump_state / netrotctl_open expectations (rotctl_parse.c).
-  float lo = kElevationMinDegDefault;
-  float hi = kElevationMaxDegDefault;
-  portENTER_CRITICAL(&g_el_cfg_mux);
-  lo = g_cfg_elevation_min_deg;
-  hi = g_cfg_elevation_max_deg;
-  portEXIT_CRITICAL(&g_el_cfg_mux);
+  // Hamlib netrotctl_open reads these limits for rot_set_position / rot_get_position.
+  // Elevation on the wire is always kRotctlHamlibEl* (standard 0..90), not user el_min/max.
   client.print("1\n");
   client.printf("%d\n", kHamlibDumpStateModel);
   client.printf("min_az=%lf\n", static_cast<double>(kDumpStateMinAz));
   client.printf("max_az=%lf\n", static_cast<double>(kDumpStateMaxAz));
-  client.printf("min_el=%lf\n", static_cast<double>(lo));
-  client.printf("max_el=%lf\n", static_cast<double>(hi));
+  client.printf("min_el=%lf\n", static_cast<double>(kRotctlHamlibElMinDeg));
+  client.printf("max_el=%lf\n", static_cast<double>(kRotctlHamlibElMaxDeg));
   client.print("south_zero=0\n");
   client.print("rot_type=AzEl\n");
   client.print("done\n");
@@ -664,6 +704,13 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
   line.trim();
   if (line.length() == 0) return;
 
+  // Some clients use a leading '+' (extended rotctld-style); NET rotctl does not.
+  while (line.length() > 0 && line[0] == '+') {
+    line = line.substring(1);
+    line.trim();
+  }
+  if (line.length() == 0) return;
+
   if (line[0] == '#') return;
 
   logbuf::printf("rotctl: %s\n", line.c_str());
@@ -688,25 +735,27 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
     rest = (sp < 0) ? String() : line.substring(sp + 1);
     rest.trim();
     name.trim();
+    name.toLowerCase();
 
     if (name == "set_pos") {
-      float az, el;
-      if (!parseTwoFloats(rest, az, el)) {
+      float az, elHamlib;
+      if (!parseTwoFloats(rest, az, elHamlib)) {
         sendRprt(client, kRigEinval);
         return;
       }
       az = fmodf(az + 3600.0f, 360.0f);
-      applyTarget(az, el);
+      const float elUser = rotctlElToUserEl(elHamlib);
+      logbuf::printf("rotctl set_pos az=%.4f el_hamlib=%.4f -> el_user=%.4f\n",
+                     static_cast<double>(az), static_cast<double>(elHamlib),
+                     static_cast<double>(elUser));
+      applyTarget(az, elUser);
       sendRprt(client, kRigOk);
       return;
     }
     if (name == "get_pos") {
-      float az = g_az, el = g_el;
-      if (pelcoDQueryPosition(az, el)) {
-        g_az = az;
-        g_el = el;
-      }
-      client.printf("%.2f\n%.2f\n", static_cast<double>(az), static_cast<double>(el));
+      (void)pelcoDQueryPosition(g_az, g_el);
+      client.printf("%.2f\n%.2f\n", static_cast<double>(g_az),
+                    static_cast<double>(userElToRotctlEl(g_el)));
       return;
     }
     if (name == "stop") {
@@ -747,17 +796,22 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
 
   switch (sc) {
     case 'P': {
-      if (line.length() < 3 || line[1] != ' ') {
+      String args = line.substring(1);
+      args.trim();
+      if (args.length() == 0) {
         sendRprt(client, kRigEinval);
         return;
       }
       float az, el;
-      if (!parseTwoFloats(line.substring(2), az, el)) {
+      if (!parseTwoFloats(args, az, el)) {
         sendRprt(client, kRigEinval);
         return;
       }
       az = fmodf(az + 3600.0f, 360.0f);
-      applyTarget(az, el);
+      const float elUser = rotctlElToUserEl(el);
+      logbuf::printf("rotctl P az=%.4f el_hamlib=%.4f -> el_user=%.4f\n", static_cast<double>(az),
+                     static_cast<double>(el), static_cast<double>(elUser));
+      applyTarget(az, elUser);
       sendRprt(client, kRigOk);
       return;
     }
@@ -767,12 +821,9 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         return;
       }
       {
-        float az = g_az, el = g_el;
-        if (pelcoDQueryPosition(az, el)) {
-          g_az = az;
-          g_el = el;
-        }
-        client.printf("%.2f\n%.2f\n", static_cast<double>(az), static_cast<double>(el));
+        (void)pelcoDQueryPosition(g_az, g_el);
+        client.printf("%.2f\n%.2f\n", static_cast<double>(g_az),
+                      static_cast<double>(userElToRotctlEl(g_el)));
       }
       return;
 
