@@ -74,6 +74,8 @@ static const char kIndexHtml[] = R"HTML(
         border-radius:12px;padding:10px;font-size:12px;line-height:1.35}
     .bar{height:8px;border-radius:999px;background:#0f1730;border:1px solid var(--border);overflow:hidden}
     .bar>div{height:100%;background:linear-gradient(90deg,var(--accent),#7ad1ff)}
+    .log-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+    .log-toolbar h2{margin:0}
   </style>
 </head>
 <body>
@@ -198,7 +200,10 @@ static const char kIndexHtml[] = R"HTML(
     </div>
 
     <div class="card">
-      <h2>Debug (Serial output)</h2>
+      <div class="log-toolbar">
+        <h2>Debug (Serial output)</h2>
+        <button type="button" id="logPauseBtn" class="btn">Pause log</button>
+      </div>
       <pre id="log"></pre>
     </div>
   </div>
@@ -211,10 +216,23 @@ static const char kIndexHtml[] = R"HTML(
     const estopState = $("estopState");
     const estopBtn = $("estopBtn"), estopRelease = $("estopRelease");
     const stopBtn = $("stopBtn");
-    const logEl = $("log");
+    const logEl = $("log"), logPauseBtn = $("logPauseBtn");
     let logCursor = 0;
+    let logPaused = false;
     let estop = false;
     let calibFormSeeded = false;
+
+    function syncLogPauseBtn(){
+      logPauseBtn.textContent = logPaused ? "Resume log" : "Pause log";
+      logPauseBtn.setAttribute("aria-pressed", logPaused ? "true" : "false");
+      logPauseBtn.classList.toggle("primary", logPaused);
+    }
+    logPauseBtn.onclick = ()=>{
+      logPaused = !logPaused;
+      syncLogPauseBtn();
+      if(!logPaused) logEl.scrollTop = logEl.scrollHeight;
+    };
+    syncLogPauseBtn();
 
     function stepValue(){
       const r = document.querySelector('input[name="step"]:checked');
@@ -272,7 +290,7 @@ static const char kIndexHtml[] = R"HTML(
         if(next) logCursor = parseInt(next,10) || logCursor;
         if(text){
           logEl.textContent += text;
-          logEl.scrollTop = logEl.scrollHeight;
+          if(!logPaused) logEl.scrollTop = logEl.scrollHeight;
         }
       }catch(e){}
     }
