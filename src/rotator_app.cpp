@@ -64,8 +64,84 @@ static float g_cfg_elevation_max_deg = kElevationMaxDegDefault;
 static bool g_cfg_pelco_tilt_cmd_invert = false;
 static float g_cfg_park_az_deg = kParkAzimuth;
 static float g_cfg_park_el_deg = kParkElevation;
+static bool g_cfg_az_endstops = kAzimuthEndstopsDefault;
+static float g_cfg_az_min_deg = kAzimuthMinDegDefault;
+static float g_cfg_az_max_deg = kAzimuthMaxDegDefault;
+static int g_cfg_track_max_pan = kMaxPanTiltSpeed;
+static int g_cfg_track_max_tilt = kMaxPanTiltSpeed;
+static float g_cfg_track_kp_pan = 2.0f;
+static float g_cfg_track_kp_tilt = 2.0f;
+static int g_cfg_track_min_pan = 6;
+static int g_cfg_track_min_tilt = 6;
 
 static constexpr const char kPrefNamespace[] = "rotcfg";
+
+static bool azEndstopsEnabled() {
+  bool v = kAzimuthEndstopsDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  v = g_cfg_az_endstops;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return v;
+}
+
+static void azGetWindow(float& outMin, float& outMax) {
+  outMin = kAzimuthMinDegDefault;
+  outMax = kAzimuthMaxDegDefault;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  outMin = g_cfg_az_min_deg;
+  outMax = g_cfg_az_max_deg;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+}
+
+static void trackGetTuning(int& outMaxPan, int& outMaxTilt, float& outKpPan, float& outKpTilt,
+                           int& outMinPan, int& outMinTilt) {
+  outMaxPan = kMaxPanTiltSpeed;
+  outMaxTilt = kMaxPanTiltSpeed;
+  outKpPan = 2.0f;
+  outKpTilt = 2.0f;
+  outMinPan = 1;
+  outMinTilt = 1;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  outMaxPan = g_cfg_track_max_pan;
+  outMaxTilt = g_cfg_track_max_tilt;
+  outKpPan = g_cfg_track_kp_pan;
+  outKpTilt = g_cfg_track_kp_tilt;
+  outMinPan = g_cfg_track_min_pan;
+  outMinTilt = g_cfg_track_min_tilt;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  if (outMinPan < 1) outMinPan = 1;
+  if (outMinPan > 63) outMinPan = 63;
+  if (outMinTilt < 1) outMinTilt = 1;
+  if (outMinTilt > 63) outMinTilt = 63;
+  if (outMaxPan < 1) outMaxPan = 1;
+  if (outMaxPan > 63) outMaxPan = 63;
+  if (outMaxTilt < 1) outMaxTilt = 1;
+  if (outMaxTilt > 63) outMaxTilt = 63;
+  if (outMaxPan < outMinPan) outMaxPan = outMinPan;
+  if (outMaxTilt < outMinTilt) outMaxTilt = outMinTilt;
+  if (outKpPan < 0.1f) outKpPan = 0.1f;
+  if (outKpPan > 50.0f) outKpPan = 50.0f;
+  if (outKpTilt < 0.1f) outKpTilt = 0.1f;
+  if (outKpTilt > 50.0f) outKpTilt = 50.0f;
+}
+
+static float normalizeAz0To360(float az) {
+  az = fmodf(az + 3600.0f, 360.0f);
+  if (az < 0.0f) az += 360.0f;
+  if (az >= 360.0f) az -= 360.0f;
+  return az;
+}
+
+static float clampAzToWindow(float az) {
+  az = normalizeAz0To360(az);
+  if (!azEndstopsEnabled()) return az;
+  float lo, hi;
+  azGetWindow(lo, hi);
+  if (!(hi > lo)) return az;
+  if (az < lo) return lo;
+  if (az > hi) return hi;
+  return az;
+}
 
 static float deviceElToUserEl(float elDevice) {
   float scale = 1.0f;
@@ -185,13 +261,41 @@ static void loadElCfgFromPrefs() {
   g_cfg_pelco_tilt_cmd_invert = prefs.getBool("tilt_inv", false);
   g_cfg_park_az_deg = prefs.getFloat("park_az", kParkAzimuth);
   g_cfg_park_el_deg = prefs.getFloat("park_el", kParkElevation);
+  g_cfg_az_endstops = prefs.getBool("az_endstops", kAzimuthEndstopsDefault);
+  g_cfg_az_min_deg = prefs.getFloat("az_min", kAzimuthMinDegDefault);
+  g_cfg_az_max_deg = prefs.getFloat("az_max", kAzimuthMaxDegDefault);
+  g_cfg_track_max_pan = prefs.getInt("trk_max_p", kMaxPanTiltSpeed);
+  g_cfg_track_max_tilt = prefs.getInt("trk_max_t", kMaxPanTiltSpeed);
+  g_cfg_track_kp_pan = prefs.getFloat("trk_kp_p", 2.0f);
+  g_cfg_track_kp_tilt = prefs.getFloat("trk_kp_t", 2.0f);
+  g_cfg_track_min_pan = prefs.getInt("trk_min_p", 6);
+  g_cfg_track_min_tilt = prefs.getInt("trk_min_t", 6);
   prefs.end();
+
+  if (g_cfg_az_min_deg < 0.0f || g_cfg_az_min_deg > 360.0f || g_cfg_az_max_deg < 0.0f ||
+      g_cfg_az_max_deg > 360.0f || !(g_cfg_az_max_deg > g_cfg_az_min_deg)) {
+    g_cfg_az_min_deg = kAzimuthMinDegDefault;
+    g_cfg_az_max_deg = kAzimuthMaxDegDefault;
+  }
+
+  if (g_cfg_track_max_pan < 1 || g_cfg_track_max_pan > 63) g_cfg_track_max_pan = kMaxPanTiltSpeed;
+  if (g_cfg_track_max_tilt < 1 || g_cfg_track_max_tilt > 63) g_cfg_track_max_tilt = kMaxPanTiltSpeed;
+  if (g_cfg_track_kp_pan < 0.1f || g_cfg_track_kp_pan > 50.0f) g_cfg_track_kp_pan = 2.0f;
+  if (g_cfg_track_kp_tilt < 0.1f || g_cfg_track_kp_tilt > 50.0f) g_cfg_track_kp_tilt = 2.0f;
+  if (g_cfg_track_min_pan < 1 || g_cfg_track_min_pan > 63) g_cfg_track_min_pan = 6;
+  if (g_cfg_track_min_tilt < 1 || g_cfg_track_min_tilt > 63) g_cfg_track_min_tilt = 6;
+  if (g_cfg_track_max_pan < g_cfg_track_min_pan) g_cfg_track_max_pan = g_cfg_track_min_pan;
+  if (g_cfg_track_max_tilt < g_cfg_track_min_tilt) g_cfg_track_max_tilt = g_cfg_track_min_tilt;
+
   logbuf::printf(
-      "rotcfg: el scale=%.0f offset=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f\n",
+      "rotcfg: el scale=%.0f offset=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f az_endstops=%d az_min=%.2f az_max=%.2f trk_max_p=%d trk_max_t=%d trk_kp_p=%.2f trk_kp_t=%.2f trk_min_p=%d trk_min_t=%d\n",
       static_cast<double>(g_cfg_elevation_scale), static_cast<double>(g_cfg_elevation_offset_deg),
       static_cast<double>(g_cfg_elevation_min_deg), static_cast<double>(g_cfg_elevation_max_deg),
       g_cfg_pelco_tilt_cmd_invert ? 1 : 0, static_cast<double>(g_cfg_park_az_deg),
-      static_cast<double>(g_cfg_park_el_deg));
+      static_cast<double>(g_cfg_park_el_deg), g_cfg_az_endstops ? 1 : 0,
+      static_cast<double>(g_cfg_az_min_deg), static_cast<double>(g_cfg_az_max_deg),
+      g_cfg_track_max_pan, g_cfg_track_max_tilt, static_cast<double>(g_cfg_track_kp_pan),
+      static_cast<double>(g_cfg_track_kp_tilt), g_cfg_track_min_pan, g_cfg_track_min_tilt);
 }
 
 static void persistElCfgToPrefs() {
@@ -207,12 +311,26 @@ static void persistElCfgToPrefs() {
   prefs.putBool("tilt_inv", g_cfg_pelco_tilt_cmd_invert);
   prefs.putFloat("park_az", g_cfg_park_az_deg);
   prefs.putFloat("park_el", g_cfg_park_el_deg);
+  prefs.putBool("az_endstops", g_cfg_az_endstops);
+  prefs.putFloat("az_min", g_cfg_az_min_deg);
+  prefs.putFloat("az_max", g_cfg_az_max_deg);
+  prefs.putInt("trk_max_p", g_cfg_track_max_pan);
+  prefs.putInt("trk_max_t", g_cfg_track_max_tilt);
+  prefs.putFloat("trk_kp_p", g_cfg_track_kp_pan);
+  prefs.putFloat("trk_kp_t", g_cfg_track_kp_tilt);
+  prefs.putInt("trk_min_p", g_cfg_track_min_pan);
+  prefs.putInt("trk_min_t", g_cfg_track_min_tilt);
   prefs.end();
 }
 
 static void clampLiveElStateToLimits() {
   g_el = clampUserEl(g_el);
   g_target_el = clampUserEl(g_target_el);
+}
+
+static void clampLiveAzStateToLimits() {
+  g_az = clampAzToWindow(g_az);
+  g_target_az = clampAzToWindow(g_target_az);
 }
 
 static bool jsonKeyPresent(const String& body, const char* key) {
@@ -224,6 +342,45 @@ static float normalizeAzError(float target, float current) {
   while (e > 180.0f) e -= 360.0f;
   while (e < -180.0f) e += 360.0f;
   return e;
+}
+
+static float chooseAzErrorWithEndstops(float targetAz, float currentAz) {
+  // currentAz/targetAz are in 0..360 frame. When endstops are enabled, we must not wrap through 0°.
+  if (!azEndstopsEnabled()) return normalizeAzError(targetAz, currentAz);
+
+  float lo = kAzimuthMinDegDefault;
+  float hi = kAzimuthMaxDegDefault;
+  azGetWindow(lo, hi);
+  if (!(hi > lo)) return normalizeAzError(targetAz, currentAz);
+
+  const float cur = clampAzToWindow(currentAz);
+  const float tgt = clampAzToWindow(targetAz);
+
+  // Consider equivalent targets (tgt, tgt+360, tgt-360) and pick the smallest move
+  // that stays entirely inside [lo, hi].
+  const float cand[3] = {tgt, tgt + 360.0f, tgt - 360.0f};
+  bool found = false;
+  float bestErr = 0.0f;
+  float bestMag = 0.0f;
+  for (float t : cand) {
+    const float err = t - cur;
+    const float end = cur + err;
+    const float segMin = fminf(cur, end);
+    const float segMax = fmaxf(cur, end);
+    if (segMin < lo || segMax > hi) continue;
+    const float mag = fabsf(err);
+    if (!found || mag < bestMag) {
+      found = true;
+      bestMag = mag;
+      bestErr = err;
+    }
+  }
+
+  if (!found) {
+    // No valid wrap-free path; fall back to a simple direct (non-wrapped) delta within the window.
+    return tgt - cur;
+  }
+  return bestErr;
 }
 
 static void rs485WriteNoLock(const uint8_t* data, size_t len) {
@@ -480,6 +637,9 @@ static void controlTask(void* /*param*/) {
       if (g_move_dir & (kMoveUp | kMoveDown)) {
         g_el = clampUserEl(g_el);
       }
+      if (azEndstopsEnabled()) {
+        g_az = clampAzToWindow(g_az);
+      }
       if (kJogPositionQueryPeriodMs > 0 && (now_ms - last_jog_query_ms) >= kJogPositionQueryPeriodMs) {
         last_jog_query_ms = now_ms;
         (void)pelcoDQueryPosition(g_az, g_el);
@@ -496,7 +656,8 @@ static void controlTask(void* /*param*/) {
     // Arm failsafe timers from a fresh baseline whenever the *commanded* target changes
     // (or we re-enter tracking). Otherwise last_pos_change_ms can stay old from hours
     // of idle while last_az/el still match g_az/el — "no progress" trips immediately.
-    if (!prev_track_valid || fabsf(normalizeAzError(g_target_az, prev_track_target_az)) > 0.01f ||
+    if (!prev_track_valid ||
+        fabsf(chooseAzErrorWithEndstops(g_target_az, prev_track_target_az)) > 0.01f ||
         fabsf(g_target_el - prev_track_target_el) > 0.01f) {
       last_pos_change_ms = now_ms;
       last_az = g_az;
@@ -516,6 +677,7 @@ static void controlTask(void* /*param*/) {
         query_fail_count = 0;
         g_az = az;
         g_el = el;
+        if (azEndstopsEnabled()) g_az = clampAzToWindow(g_az);
       } else {
         query_fail_count++;
       }
@@ -533,7 +695,7 @@ static void controlTask(void* /*param*/) {
       last_pos_change_ms = now_ms;
     }
 
-    float err_az = normalizeAzError(g_target_az, g_az);
+    float err_az = chooseAzErrorWithEndstops(g_target_az, g_az);
     float err_el = g_target_el - g_el;
 
     if ((fabsf(err_az) > 2.0f || fabsf(err_el) > 2.0f) &&
@@ -578,17 +740,23 @@ static void controlTask(void* /*param*/) {
     uint8_t pan_sp = 0;
     uint8_t tilt_sp = 0;
 
+    int track_max_pan = kMaxPanTiltSpeed;
+    int track_max_tilt = kMaxPanTiltSpeed;
+    float track_kp_pan = 2.0f;
+    float track_kp_tilt = 2.0f;
+    int track_min_pan = 1;
+    int track_min_tilt = 1;
+    trackGetTuning(track_max_pan, track_max_tilt, track_kp_pan, track_kp_tilt, track_min_pan, track_min_tilt);
+
     if (fabsf(step_az) > 0.0f) {
-      pan_sp = static_cast<uint8_t>(
-          fminf(static_cast<float>(kMaxPanTiltSpeed), fabsf(err_az) * 2.0f));
-      if (pan_sp < 1) pan_sp = 1;
+      pan_sp = static_cast<uint8_t>(fminf(static_cast<float>(track_max_pan), fabsf(err_az) * track_kp_pan));
+      if (pan_sp < static_cast<uint8_t>(track_min_pan)) pan_sp = static_cast<uint8_t>(track_min_pan);
       cmd2 |= (step_az > 0.0f) ? kPelcoPanRight : kPelcoPanLeft;
     }
 
     if (fabsf(step_el) > 0.0f) {
-      tilt_sp = static_cast<uint8_t>(
-          fminf(static_cast<float>(kMaxPanTiltSpeed), fabsf(err_el) * 2.0f));
-      if (tilt_sp < 1) tilt_sp = 1;
+      tilt_sp = static_cast<uint8_t>(fminf(static_cast<float>(track_max_tilt), fabsf(err_el) * track_kp_tilt));
+      if (tilt_sp < static_cast<uint8_t>(track_min_tilt)) tilt_sp = static_cast<uint8_t>(track_min_tilt);
       const bool tiltUpCmd =
           (step_el > 0.0f) ? pelcoTiltUpMeansUserElIncreases() : !pelcoTiltUpMeansUserElIncreases();
       cmd2 |= tiltUpCmd ? kPelcoTiltUp : kPelcoTiltDown;
@@ -667,10 +835,19 @@ static bool parseMoveArgs(const String& args, int& dir, int& speed) {
 static void writeDumpState(WiFiClient& client) {
   // Hamlib netrotctl_open reads these limits for rot_set_position / rot_get_position.
   // Elevation on the wire is always kRotctlHamlibEl* (standard 0..90), not user el_min/max.
+  double azMin = kDumpStateMinAz;
+  double azMax = kDumpStateMaxAz;
+  if (azEndstopsEnabled()) {
+    float lo = kAzimuthMinDegDefault;
+    float hi = kAzimuthMaxDegDefault;
+    azGetWindow(lo, hi);
+    azMin = lo;
+    azMax = hi;
+  }
   client.print("1\n");
   client.printf("%d\n", kHamlibDumpStateModel);
-  client.printf("min_az=%lf\n", static_cast<double>(kDumpStateMinAz));
-  client.printf("max_az=%lf\n", static_cast<double>(kDumpStateMaxAz));
+  client.printf("min_az=%lf\n", azMin);
+  client.printf("max_az=%lf\n", azMax);
   client.printf("min_el=%lf\n", static_cast<double>(kRotctlHamlibElMinDeg));
   client.printf("max_el=%lf\n", static_cast<double>(kRotctlHamlibElMaxDeg));
   client.print("south_zero=0\n");
@@ -957,7 +1134,7 @@ static void httpWriteProgmem(WiFiClient& client, const char* status, const char*
 
 static void applyTarget(float az, float el) {
   trySyncGimbalFromDevice();
-  az = fmodf(az + 3600.0f, 360.0f);
+  az = clampAzToWindow(az);
   el = clampUserEl(el);
   logbuf::printf("applyTarget az=%.2f el_user=%.2f (Pelco el_device~%.2f)\n",
                  static_cast<double>(az), static_cast<double>(el),
@@ -1127,7 +1304,7 @@ static void httpHandleClient(WiFiClient& client) {
   }
 
   if (method == "GET" && path == "/api/config") {
-    char buf[320];
+    char buf[560];
     float scale = 1.0f;
     float off = 0.0f;
     float lo = kElevationMinDegDefault;
@@ -1135,6 +1312,15 @@ static void httpHandleClient(WiFiClient& client) {
     bool tilt_inv = false;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
+    bool az_endstops = kAzimuthEndstopsDefault;
+    float az_min = kAzimuthMinDegDefault;
+    float az_max = kAzimuthMaxDegDefault;
+    int trk_max_p = kMaxPanTiltSpeed;
+    int trk_max_t = kMaxPanTiltSpeed;
+    float trk_kp_p = 2.0f;
+    float trk_kp_t = 2.0f;
+    int trk_min_p = 6;
+    int trk_min_t = 6;
     portENTER_CRITICAL(&g_el_cfg_mux);
     scale = g_cfg_elevation_scale;
     off = g_cfg_elevation_offset_deg;
@@ -1143,14 +1329,28 @@ static void httpHandleClient(WiFiClient& client) {
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
+    az_endstops = g_cfg_az_endstops;
+    az_min = g_cfg_az_min_deg;
+    az_max = g_cfg_az_max_deg;
+    trk_max_p = g_cfg_track_max_pan;
+    trk_max_t = g_cfg_track_max_tilt;
+    trk_kp_p = g_cfg_track_kp_pan;
+    trk_kp_t = g_cfg_track_kp_tilt;
+    trk_min_p = g_cfg_track_min_pan;
+    trk_min_t = g_cfg_track_min_tilt;
     portEXIT_CRITICAL(&g_el_cfg_mux);
     snprintf(
         buf, sizeof(buf),
         "{\"ok\":true,\"el_scale\":%.0f,\"el_offset_deg\":%.2f,\"el_min_deg\":%.2f,\"el_max_deg\":%.2f,"
-        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f}\n",
+        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
+        "\"az_endstops\":%s,\"az_min_deg\":%.2f,\"az_max_deg\":%.2f,"
+        "\"track_max_pan\":%d,\"track_max_tilt\":%d,\"track_kp_pan\":%.2f,\"track_kp_tilt\":%.2f,"
+        "\"track_min_pan\":%d,\"track_min_tilt\":%d}\n",
         static_cast<double>(scale), static_cast<double>(off), static_cast<double>(lo),
         static_cast<double>(hi), tilt_inv ? "true" : "false", static_cast<double>(park_az),
-        static_cast<double>(park_el));
+        static_cast<double>(park_el), az_endstops ? "true" : "false", static_cast<double>(az_min),
+        static_cast<double>(az_max), trk_max_p, trk_max_t, static_cast<double>(trk_kp_p),
+        static_cast<double>(trk_kp_t), trk_min_p, trk_min_t);
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
@@ -1164,6 +1364,15 @@ static void httpHandleClient(WiFiClient& client) {
     bool tilt_inv = false;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
+    bool az_endstops = kAzimuthEndstopsDefault;
+    float az_min = kAzimuthMinDegDefault;
+    float az_max = kAzimuthMaxDegDefault;
+    int trk_max_p = kMaxPanTiltSpeed;
+    int trk_max_t = kMaxPanTiltSpeed;
+    float trk_kp_p = 2.0f;
+    float trk_kp_t = 2.0f;
+    int trk_min_p = 6;
+    int trk_min_t = 6;
     portENTER_CRITICAL(&g_el_cfg_mux);
     scale = g_cfg_elevation_scale;
     off = g_cfg_elevation_offset_deg;
@@ -1172,6 +1381,15 @@ static void httpHandleClient(WiFiClient& client) {
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
+    az_endstops = g_cfg_az_endstops;
+    az_min = g_cfg_az_min_deg;
+    az_max = g_cfg_az_max_deg;
+    trk_max_p = g_cfg_track_max_pan;
+    trk_max_t = g_cfg_track_max_tilt;
+    trk_kp_p = g_cfg_track_kp_pan;
+    trk_kp_t = g_cfg_track_kp_tilt;
+    trk_min_p = g_cfg_track_min_pan;
+    trk_min_t = g_cfg_track_min_tilt;
     portEXIT_CRITICAL(&g_el_cfg_mux);
 
     bool any = false;
@@ -1244,6 +1462,141 @@ static void httpHandleClient(WiFiClient& client) {
     }
     if (tilt_found) any = true;
 
+    if (jsonKeyPresent(body, "\"track_max_pan\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_max_pan\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      const int vi = static_cast<int>(lroundf(v));
+      if (vi < 1 || vi > 63) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_max_pan\"}\n");
+        return;
+      }
+      trk_max_p = vi;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"track_max_tilt\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_max_tilt\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      const int vi = static_cast<int>(lroundf(v));
+      if (vi < 1 || vi > 63) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_max_tilt\"}\n");
+        return;
+      }
+      trk_max_t = vi;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"track_kp_pan\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_kp_pan\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < 0.1f || v > 50.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_kp_pan\"}\n");
+        return;
+      }
+      trk_kp_p = v;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"track_kp_tilt\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_kp_tilt\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < 0.1f || v > 50.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_kp_tilt\"}\n");
+        return;
+      }
+      trk_kp_t = v;
+      any = true;
+    }
+
+    if (jsonKeyPresent(body, "\"track_min_pan\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_min_pan\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      const int vi = static_cast<int>(lroundf(v));
+      if (vi < 1 || vi > 63) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_min_pan\"}\n");
+        return;
+      }
+      trk_min_p = vi;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"track_min_tilt\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"track_min_tilt\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      const int vi = static_cast<int>(lroundf(v));
+      if (vi < 1 || vi > 63) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_track_min_tilt\"}\n");
+        return;
+      }
+      trk_min_t = vi;
+      any = true;
+    }
+
+    bool az_end_found = false;
+    if (!parseJsonBoolField(body, "\"az_endstops\"", az_endstops, az_end_found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (az_end_found) any = true;
+
+    if (jsonKeyPresent(body, "\"az_min_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"az_min_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < 0.0f || v > 360.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_az_min\"}\n");
+        return;
+      }
+      az_min = v;
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"az_max_deg\"")) {
+      float v = 0.0f;
+      if (!parseJsonNumber(body, "\"az_max_deg\"", v)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_json\"}\n");
+        return;
+      }
+      if (v < 0.0f || v > 360.0f) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_az_max\"}\n");
+        return;
+      }
+      az_max = v;
+      any = true;
+    }
+
     if (jsonKeyPresent(body, "\"park_az_deg\"")) {
       float v = 0.0f;
       if (!parseJsonNumber(body, "\"park_az_deg\"", v)) {
@@ -1280,6 +1633,11 @@ static void httpHandleClient(WiFiClient& client) {
                       "{\"ok\":false,\"error\":\"bad_range\"}\n");
       return;
     }
+    if (az_endstops && !(az_max > az_min)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_az_range\"}\n");
+      return;
+    }
 
     portENTER_CRITICAL(&g_el_cfg_mux);
     g_cfg_elevation_scale = scale;
@@ -1289,20 +1647,32 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_pelco_tilt_cmd_invert = tilt_inv;
     g_cfg_park_az_deg = park_az;
     g_cfg_park_el_deg = park_el;
+    g_cfg_az_endstops = az_endstops;
+    g_cfg_az_min_deg = az_min;
+    g_cfg_az_max_deg = az_max;
+    g_cfg_track_max_pan = trk_max_p;
+    g_cfg_track_max_tilt = trk_max_t;
+    g_cfg_track_kp_pan = trk_kp_p;
+    g_cfg_track_kp_tilt = trk_kp_t;
+    g_cfg_track_min_pan = trk_min_p;
+    g_cfg_track_min_tilt = trk_min_t;
     portEXIT_CRITICAL(&g_el_cfg_mux);
     persistElCfgToPrefs();
     clampLiveElStateToLimits();
+    clampLiveAzStateToLimits();
     logbuf::printf(
-        "http config saved: scale=%.0f off=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f\n",
+        "http config saved: scale=%.0f off=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f az_endstops=%d az_min=%.2f az_max=%.2f trk_max_p=%d trk_max_t=%d trk_kp_p=%.2f trk_kp_t=%.2f trk_min_p=%d trk_min_t=%d\n",
         static_cast<double>(scale), static_cast<double>(off), static_cast<double>(lo),
         static_cast<double>(hi), tilt_inv ? 1 : 0, static_cast<double>(park_az),
-        static_cast<double>(park_el));
+        static_cast<double>(park_el), az_endstops ? 1 : 0, static_cast<double>(az_min),
+        static_cast<double>(az_max), trk_max_p, trk_max_t, static_cast<double>(trk_kp_p),
+        static_cast<double>(trk_kp_t), trk_min_p, trk_min_t);
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
     return;
   }
 
   if (method == "GET" && path == "/api/status") {
-    char buf[512];
+    char buf[680];
     const float az = g_az;
     const float el = g_el;
     float lo = kElevationMinDegDefault;
@@ -1312,6 +1682,13 @@ static void httpHandleClient(WiFiClient& client) {
     bool tilt_inv = false;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
+    bool az_endstops = kAzimuthEndstopsDefault;
+    float az_min = kAzimuthMinDegDefault;
+    float az_max = kAzimuthMaxDegDefault;
+    int trk_max_p = kMaxPanTiltSpeed;
+    int trk_max_t = kMaxPanTiltSpeed;
+    float trk_kp_p = 2.0f;
+    float trk_kp_t = 2.0f;
     portENTER_CRITICAL(&g_el_cfg_mux);
     lo = g_cfg_elevation_min_deg;
     hi = g_cfg_elevation_max_deg;
@@ -1320,19 +1697,30 @@ static void httpHandleClient(WiFiClient& client) {
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
+    az_endstops = g_cfg_az_endstops;
+    az_min = g_cfg_az_min_deg;
+    az_max = g_cfg_az_max_deg;
+    trk_max_p = g_cfg_track_max_pan;
+    trk_max_t = g_cfg_track_max_tilt;
+    trk_kp_p = g_cfg_track_kp_pan;
+    trk_kp_t = g_cfg_track_kp_tilt;
     portEXIT_CRITICAL(&g_el_cfg_mux);
     const int n = snprintf(
         buf, sizeof(buf),
         "{\"az\":%.2f,\"el\":%.2f,\"target_az\":%.2f,\"target_el\":%.2f,"
         "\"has_target\":%s,\"stopped\":%s,\"jogging\":%s,\"estop\":%s,"
         "\"el_min\":%.2f,\"el_max\":%.2f,\"el_scale\":%.0f,\"el_offset\":%.2f,"
-        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f}\n",
+        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
+        "\"az_endstops\":%s,\"az_min\":%.2f,\"az_max\":%.2f,"
+        "\"track_max_pan\":%d,\"track_max_tilt\":%d,\"track_kp_pan\":%.2f,\"track_kp_tilt\":%.2f}\n",
         static_cast<double>(az), static_cast<double>(el), static_cast<double>(g_target_az),
         static_cast<double>(g_target_el), g_has_target ? "true" : "false",
         g_stopped ? "true" : "false", (g_move_dir != 0) ? "true" : "false", g_estop ? "true" : "false",
         static_cast<double>(lo), static_cast<double>(hi), static_cast<double>(scale),
         static_cast<double>(off), tilt_inv ? "true" : "false", static_cast<double>(park_az),
-        static_cast<double>(park_el));
+        static_cast<double>(park_el), az_endstops ? "true" : "false", static_cast<double>(az_min),
+        static_cast<double>(az_max), trk_max_p, trk_max_t, static_cast<double>(trk_kp_p),
+        static_cast<double>(trk_kp_t));
     (void)n;
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;

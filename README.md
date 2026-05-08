@@ -31,12 +31,23 @@ Compatible with **NET rotctl** (Hamlib model **2**), e.g.:
 rotctl -m 2 -r <device_ip>[:4533]
 ```
 
-`\dump_state` reports azimuth limits and **Hamlib elevation limits** **0°…90°** (standard “above horizon” range). Internally, those wire values are **linearly mapped** to your calibrated **user** span **`el_min`…`el_max`** from NVS (same as the web UI). Position queries use Pelco-D position read when `kPelcoQueryPositionOverRs485` is true.
+`\dump_state` reports **Hamlib elevation limits** **0°…90°** (standard “above horizon” range). Azimuth limits depend on `az_endstops`:\n+\n+- If `az_endstops=false`: advertise `0°…360°` and allow shortest-path wrapping.\n+- If `az_endstops=true`: advertise `az_min_deg…az_max_deg` and **avoid wrapping through 0°** (useful when you have hard stops near 0/360).\n+\n+Internally, Hamlib elevation wire values are **linearly mapped** to your calibrated **user** span **`el_min`…`el_max`** from NVS (same as the web UI). Position queries use Pelco-D position read when `kPelcoQueryPositionOverRs485` is true.
 
 ### Absolute targets vs jog
 
 - **Jog** (Hamlib `M` command, open-loop): the UI “El ±” / az buttons send **velocity-style** moves; estimated az/el are advanced in software between Pelco queries so indicators stay usable.
 - **Go-to / step / park** (`P`, `\set_pos`, `K`, `\park`, `/api/goto`, `/api/step`, `/api/park`): **absolute** positioning. For example **`/api/step`** reads the head on the bus, adds your step size to the reported az or el, and sets that as the **target**. The control loop drives toward the target using **only RS485-reported** az/el for error (not a fast open-loop integrator), so a **+10°** step means “move until the reported angle is ~10° higher,” not “bump for a short time.”
+
+### Tracking speed tuning (GoTo/Step/Park)
+
+Absolute tracking computes Pelco pan/tilt speeds from the current error:
+
+- `pan_speed ≈ clamp(1..track_max_pan, abs(az_err) * track_kp_pan)`
+- `tilt_speed ≈ clamp(1..track_max_tilt, abs(el_err) * track_kp_tilt)`
+
+Some heads have a deadband where very low commanded speeds do not move the mechanism. If it slows down ~2–4° away and never catches up, raise `track_min_pan` / `track_min_tilt` (e.g. **6–12**) so tracking continues to push through the last few degrees.
+
+Defaults are conservative. If GoTo/Step/Park feels slow or always a few degrees behind, increase `track_max_pan` / `track_max_tilt` first (e.g. **55**), then increase `track_kp_pan` / `track_kp_tilt` (e.g. **4.0**) until it feels responsive without overshoot.
 
 ## Elevation: user space vs Pelco
 
@@ -46,7 +57,7 @@ The head reports **device tilt** (`el_device`). Your **user / antenna elevation*
 
 `scale` is **+1** or **−1**. `el_device` already includes the compile-time sign flip [`kPelcoTiltPositionPositiveIsDown`](include/config.h) for Pelco “positive counts mean down” vs “up”.
 
-**HTTP** (`/api/status`, **`/api/goto`**, step/park) and the **control loop** use **el_user** (and azimuth 0…360°). **`rotctl` `p` / `\\get_pos` / `P` / `\\set_pos`** use **Hamlib elevation 0…90°** on the wire: **`0`** maps to **`el_min`**, **`90`** to **`el_max`**, linearly—so rotctl never reports negative elevation. Example: **`el_min = −20`**, **`el_max = 70`** (span 90°) → **user 0°** is **`el_hamlib = (0 − (−20)) / (70 − (−20)) × 90 = 20°`**. Defaults for scale, offset, user limits, park pose, and tilt inversion are in `config.h` / **NVS** (see below).
+**HTTP** (`/api/status`, **`/api/goto`**, step/park) and the **control loop** use **el_user** (and azimuth 0…360°).\n+\n+**Azimuth end-stops:** if `az_endstops=true`, absolute tracking is constrained to `az_min_deg…az_max_deg` and the controller will choose a direction that **does not wrap through 0°** (so it won’t run into hard stops near 0/360). If `az_endstops=false`, it uses shortest-path wrap behavior.\n+\n+**`rotctl` `p` / `\\get_pos` / `P` / `\\set_pos`** use **Hamlib elevation 0…90°** on the wire: **`0`** maps to **`el_min`**, **`90`** to **`el_max`**, linearly—so rotctl never reports negative elevation. Example: **`el_min = −20`**, **`el_max = 70`** (span 90°) → **user 0°** is **`el_hamlib = (0 − (−20)) / (70 − (−20)) × 90 = 20°`**. Defaults for scale, offset, user limits, park pose, az end-stops, and tilt inversion are in `config.h` / **NVS** (see below).
 
 **Implied Pelco tilt** (degrees) for a commanded user angle: `el_device ≈ scale * (el_user - offset)` when `|scale| = 1`. The serial log line from **`applyTarget`** prints `el_user` and this implied `el_device` for debugging.
 
@@ -82,7 +93,7 @@ curl -X POST http://<ip>/api/config -H "Content-Type: application/json" \
   -d "{\"el_scale\":-1,\"el_offset_deg\":0,\"el_min_deg\":-20,\"el_max_deg\":70}"
 ```
 
-**NVS namespace:** `rotcfg`. Keys include: `el_scale`, `el_off`, `el_min`, `el_max`, **`tilt_inv`**, **`park_az`**, **`park_el`**.
+**NVS namespace:** `rotcfg`. Keys include: `el_scale`, `el_off`, `el_min`, `el_max`, **`tilt_inv`**, **`park_az`**, **`park_el`**, **`az_endstops`**, **`az_min`**, **`az_max`**, **`trk_max_p`**, **`trk_max_t`**, **`trk_kp_p`**, **`trk_kp_t`**.
 
 `POST /api/config` is accepted **even under e-stop** so limits and offset can be fixed without releasing motion.
 

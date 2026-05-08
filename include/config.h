@@ -64,6 +64,12 @@ static constexpr uint32_t kJogPositionQueryPeriodMs = 150;
 // Tracking: consecutive RS485 position query failures before failsafe stop (100ms cadence → ~4s).
 static constexpr uint32_t kTrackQueryFailLimit = 40;
 
+// Azimuth end-stops (runtime/NVS). If enabled, absolute tracking will avoid wrapping through 0°
+// by constraining motion to [az_min, az_max] in 0..360 user degrees.
+static constexpr bool kAzimuthEndstopsDefault = true;
+static constexpr float kAzimuthMinDegDefault = 5.0f;
+static constexpr float kAzimuthMaxDegDefault = 355.0f;
+
 // Pelco pan/tilt speed 0–63
 static constexpr uint8_t kMaxPanTiltSpeed = 40;
 
