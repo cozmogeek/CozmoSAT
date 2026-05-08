@@ -1,7 +1,6 @@
 #include <Arduino.h>
 
-void rotator_app_setup();
-void rotator_app_loop();
+#include "rotator_app.h"
 
 void setup() { rotator_app_setup(); }
 
