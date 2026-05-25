@@ -241,20 +241,30 @@ static float rotctlElToUserEl(float elRotctl) {
   return clampUserEl(lo + t * (hi - lo));
 }
 
-static bool pelcoTiltUpMeansUserElIncreases() {
-  float s = 1.0f;
-  portENTER_CRITICAL(&g_el_cfg_mux);
-  s = g_cfg_elevation_scale;
-  portEXIT_CRITICAL(&g_el_cfg_mux);
-  return s > 0.0f;
-}
-
 static bool pelcoTiltCmdInvert() {
   bool v = false;
   portENTER_CRITICAL(&g_el_cfg_mux);
   v = g_cfg_pelco_tilt_cmd_invert;
   portEXIT_CRITICAL(&g_el_cfg_mux);
   return v;
+}
+
+// Pelco "tilt up" command increases signed device elevation before user scale/offset.
+static bool pelcoTiltUpIncreasesDeviceEl() {
+  return !kPelcoTiltPositionPositiveIsDown;
+}
+
+// Pick tilt up/down so reported user elevation moves toward reducing errEl.
+static void pelcoApplyTiltCmdForUserElError(uint8_t& cmd2, float errEl) {
+  if (fabsf(errEl) < 1e-6f) return;
+  float scale = 1.0f;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  scale = g_cfg_elevation_scale;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  const bool wantMoreUser = errEl > 0.0f;
+  const bool wantMoreDevice = (scale >= 0.0f) ? wantMoreUser : !wantMoreUser;
+  const bool useUp = (wantMoreDevice == pelcoTiltUpIncreasesDeviceEl());
+  cmd2 |= useUp ? kPelcoTiltUp : kPelcoTiltDown;
 }
 
 // Swap Pelco tilt up/down bits (mount/wiring vs driver convention).
@@ -268,6 +278,8 @@ static void pelcoMaybeSwapTiltCmd(uint8_t& cmd2) {
     cmd2 = static_cast<uint8_t>(cmd2 | kPelcoTiltUp);
   }
 }
+
+static void persistElCfgToPrefs();
 
 static void loadElCfgFromPrefs() {
   Preferences prefs;
@@ -288,6 +300,16 @@ static void loadElCfgFromPrefs() {
   if (g_cfg_elevation_min_deg >= g_cfg_elevation_max_deg) {
     g_cfg_elevation_min_deg = kElevationMinDegDefault;
     g_cfg_elevation_max_deg = kElevationMaxDegDefault;
+  }
+  bool migrated_el = false;
+  if (g_cfg_elevation_min_deg < 0.0f) {
+    logbuf::println("rotcfg: migrating el_min/max to 0..90 dial");
+    g_cfg_elevation_min_deg = kElevationMinDegDefault;
+    g_cfg_elevation_max_deg = kElevationMaxDegDefault;
+    migrated_el = true;
+    if (fabsf(g_cfg_elevation_offset_deg) < 0.01f && g_cfg_elevation_scale < 0.0f) {
+      g_cfg_elevation_offset_deg = kElevationUserOffsetDegDefault;
+    }
   }
   g_cfg_pelco_tilt_cmd_invert = prefs.getBool("tilt_inv", false);
   g_cfg_park_az_deg = prefs.getFloat("park_az", kParkAzimuth);
@@ -322,6 +344,8 @@ static void loadElCfgFromPrefs() {
   if (g_cfg_track_max_tilt < g_cfg_track_min_tilt) g_cfg_track_max_tilt = g_cfg_track_min_tilt;
   if (g_cfg_failsafe_no_progress_ms < 500 || g_cfg_failsafe_no_progress_ms > 30000)
     g_cfg_failsafe_no_progress_ms = 4000;
+
+  if (migrated_el) persistElCfgToPrefs();
 
   logbuf::printf(
       "rotcfg: el scale=%.0f offset=%.2f min=%.2f max=%.2f tilt_inv=%d park_az=%.2f park_el=%.2f az_endstops=%d az_min=%.2f az_max=%.2f trk_max_p=%d trk_max_t=%d trk_kp_p=%.2f trk_kp_t=%.2f trk_min_p=%d trk_min_t=%d\n",
@@ -643,10 +667,10 @@ static void applyJogPelco(int dir, int speed1to100) {
   }
 
   if (dir & kMoveUp) {
-    cmd2 |= pelcoTiltUpMeansUserElIncreases() ? kPelcoTiltUp : kPelcoTiltDown;
+    pelcoApplyTiltCmdForUserElError(cmd2, +1.0f);
     tilt = sp;
   } else if (dir & kMoveDown) {
-    cmd2 |= pelcoTiltUpMeansUserElIncreases() ? kPelcoTiltDown : kPelcoTiltUp;
+    pelcoApplyTiltCmdForUserElError(cmd2, -1.0f);
     tilt = sp;
   }
 
@@ -817,9 +841,7 @@ static void controlTask(void* /*param*/) {
     if (fabsf(step_el) > 0.0f) {
       tilt_sp = static_cast<uint8_t>(fminf(static_cast<float>(track_max_tilt), fabsf(err_el) * track_kp_tilt));
       if (tilt_sp < static_cast<uint8_t>(track_min_tilt)) tilt_sp = static_cast<uint8_t>(track_min_tilt);
-      const bool tiltUpCmd =
-          (step_el > 0.0f) ? pelcoTiltUpMeansUserElIncreases() : !pelcoTiltUpMeansUserElIncreases();
-      cmd2 |= tiltUpCmd ? kPelcoTiltUp : kPelcoTiltDown;
+      pelcoApplyTiltCmdForUserElError(cmd2, err_el);
     }
 
     // Do not integrate g_az / g_el here: position must come from pelcoDQueryPosition only.
@@ -1215,7 +1237,8 @@ static void applyParkTarget() {
   paz = g_cfg_park_az_deg;
   pel = g_cfg_park_el_deg;
   portEXIT_CRITICAL(&g_el_cfg_mux);
-  applyTarget(paz, pel);
+  // park_el is stored as 0..90° dial (same as HTTP goto / Hamlib wire).
+  applyTarget(paz, rotctlElToUserEl(pel));
 }
 
 static bool parseJsonNumber(const String& body, const char* key, float& out) {
@@ -1785,7 +1808,8 @@ static void httpHandleClient(WiFiClient& client) {
   if (method == "GET" && path == "/api/status") {
     char buf[860];
     const float az = rawAzToUserAz(g_az);
-    const float el = g_el;
+    const float el = userElToRotctlEl(g_el);
+    const float tgtEl = userElToRotctlEl(g_target_el);
     float lo = kElevationMinDegDefault;
     float hi = kElevationMaxDegDefault;
     float scale = 1.0f;
@@ -1834,7 +1858,7 @@ static void httpHandleClient(WiFiClient& client) {
         "\"track_max_pan\":%d,\"track_max_tilt\":%d,\"track_kp_pan\":%.2f,\"track_kp_tilt\":%.2f,"
         "\"track_min_pan\":%d,\"track_min_tilt\":%d,\"failsafe_no_progress_ms\":%u}\n",
         static_cast<double>(az), static_cast<double>(el), static_cast<double>(rawAzToUserAz(g_target_az)),
-        static_cast<double>(g_target_el), g_has_target ? "true" : "false",
+        static_cast<double>(tgtEl), g_has_target ? "true" : "false",
         g_stopped ? "true" : "false", (g_move_dir != 0) ? "true" : "false", g_estop ? "true" : "false",
         static_cast<double>(lo), static_cast<double>(hi), static_cast<double>(scale),
         static_cast<double>(off), tilt_inv ? "true" : "false", static_cast<double>(park_az),
@@ -2061,9 +2085,10 @@ static void httpHandleClient(WiFiClient& client) {
                         "{\"ok\":false,\"error\":\"bad_json\"}\n");
         return;
       }
-      logbuf::printf("http goto az=%.2f el_user=%.2f (absolute)\n", static_cast<double>(az),
-                     static_cast<double>(el));
-      applyTarget(az, el);
+      const float elUser = rotctlElToUserEl(el);
+      logbuf::printf("http goto az=%.2f el_dial=%.2f -> el_user=%.2f\n", static_cast<double>(az),
+                     static_cast<double>(el), static_cast<double>(elUser));
+      applyTarget(az, elUser);
       httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
       return;
     }
@@ -2091,11 +2116,16 @@ static void httpHandleClient(WiFiClient& client) {
       g_az = az;
       g_el = el;
     }
-    // az was raw in query output; convert to user for step math
     az = rawAzToUserAz(g_az);
-    if (axisAz) az += (dirf > 0 ? step : -step);
-    else el += (dirf > 0 ? step : -step);
-    applyTarget(az, el);
+    float elDial = userElToRotctlEl(g_el);
+    if (axisAz) {
+      az += (dirf > 0 ? step : -step);
+    } else {
+      elDial += (dirf > 0 ? step : -step);
+      if (elDial < kRotctlHamlibElMinDeg) elDial = kRotctlHamlibElMinDeg;
+      if (elDial > kRotctlHamlibElMaxDeg) elDial = kRotctlHamlibElMaxDeg;
+    }
+    applyTarget(az, rotctlElToUserEl(elDial));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
     return;
   }

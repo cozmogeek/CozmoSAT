@@ -74,8 +74,20 @@ static const char kIndexHtml[] = R"HTML(
     .estop.off{filter:saturate(.65) brightness(.85);opacity:.85}
     pre{margin:0;max-height:240px;overflow:auto;background:#070c16;border:1px solid var(--border);
         border-radius:12px;padding:10px;font-size:12px;line-height:1.35}
-    .bar{height:8px;border-radius:999px;background:#0f1730;border:1px solid var(--border);overflow:hidden}
-    .bar>div{height:100%;background:linear-gradient(90deg,var(--accent),#7ad1ff)}
+    .sky-wrap{display:flex;flex-direction:column;align-items:center;gap:10px}
+    .sky-svg{width:min(100%,280px);height:auto;display:block}
+    .sky-svg .sky-dome{fill:url(#skyGrad);stroke:var(--border);stroke-width:1}
+    .sky-svg .sky-ring{fill:none;stroke:rgba(255,255,255,.12);stroke-width:1}
+    .sky-svg .sky-axis{stroke:rgba(255,255,255,.18);stroke-width:1}
+    .sky-svg .sky-lbl{fill:var(--muted);font-size:11px;font-weight:600}
+    .sky-svg .sky-el-lbl{fill:rgba(147,164,199,.85);font-size:9px}
+    .sky-svg .sky-limit{fill:rgba(255,59,59,.08);stroke:rgba(255,59,59,.35);stroke-width:1}
+    .sky-svg .sky-beam{stroke:var(--accent);stroke-width:2;stroke-linecap:round}
+    .sky-svg .sky-pos{fill:var(--accent);stroke:#fff;stroke-width:1.5}
+    .sky-svg .sky-tgt{fill:none;stroke:var(--ok);stroke-width:2;stroke-dasharray:5 4}
+    .sky-svg .sky-tgt-dot{fill:var(--ok);stroke:#0b1220;stroke-width:1}
+    .sky-readout{display:flex;flex-wrap:wrap;gap:12px 18px;justify-content:center;font-size:13px}
+    .sky-readout strong{font-size:20px;font-weight:700;color:var(--fg)}
     .log-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
     .log-toolbar h2{margin:0}
     .collapsed{display:none !important}
@@ -94,17 +106,36 @@ static const char kIndexHtml[] = R"HTML(
 
     <div class="row">
       <div class="card">
-        <h2>Indicators</h2>
-        <div class="grid2">
-          <div>
-            <div class="muted">Azimuth (deg)</div>
-            <div class="val" id="azVal">--</div>
-            <div class="bar"><div id="azBar" style="width:0%"></div></div>
-          </div>
-          <div>
-            <div class="muted">Elevation (deg) <span id="elRangeText"></span></div>
-            <div class="val" id="elVal">--</div>
-            <div class="bar"><div id="elBar" style="width:0%"></div></div>
+        <h2>Sky view</h2>
+        <div class="sky-wrap">
+          <svg id="skySvg" class="sky-svg" viewBox="0 0 220 220" role="img" aria-labelledby="skyTitle skyDesc">
+            <title id="skyTitle">Azimuth and elevation sky plot</title>
+            <desc id="skyDesc">Polar plot: azimuth around the circle, elevation from horizon (edge) to zenith (center).</desc>
+            <defs>
+              <radialGradient id="skyGrad" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="rgba(77,163,255,.22)"/>
+                <stop offset="70%" stop-color="rgba(15,23,48,.6)"/>
+                <stop offset="100%" stop-color="rgba(7,12,22,.95)"/>
+              </radialGradient>
+            </defs>
+            <circle class="sky-dome" cx="110" cy="110" r="98"/>
+            <g id="skyElRings"></g>
+            <line class="sky-axis" x1="110" y1="12" x2="110" y2="208"/>
+            <line class="sky-axis" x1="12" y1="110" x2="208" y2="110"/>
+            <text class="sky-lbl" x="110" y="8" text-anchor="middle">N</text>
+            <text class="sky-lbl" x="212" y="114" text-anchor="end">E</text>
+            <text class="sky-lbl" x="110" y="218" text-anchor="middle">S</text>
+            <text class="sky-lbl" x="8" y="114" text-anchor="start">W</text>
+            <g id="skyLimits"></g>
+            <line id="skyBeam" class="sky-beam" x1="110" y1="110" x2="110" y2="110"/>
+            <circle id="skyPos" class="sky-pos" cx="110" cy="110" r="6"/>
+            <line id="skyTgtBeam" class="sky-tgt" x1="110" y1="110" x2="110" y2="110"/>
+            <circle id="skyTgt" class="sky-tgt-dot" cx="110" cy="110" r="5" visibility="hidden"/>
+          </svg>
+          <div class="sky-readout">
+            <span class="muted">Az</span> <strong id="azVal">--</strong><span class="muted">°</span>
+            <span class="muted">El</span> <strong id="elVal">--</strong><span class="muted">°</span>
+            <span class="muted" id="elRangeText"></span>
           </div>
         </div>
       </div>
@@ -151,8 +182,8 @@ static const char kIndexHtml[] = R"HTML(
             <input id="gotoAz" type="number" step="0.1" placeholder="0.0" />
           </div>
           <div>
-            <div class="muted">Elevation — absolute user ° (Hamlib rotctl uses 0…90° mapped to your el_min…el_max)</div>
-            <input id="gotoEl" type="number" step="0.1" placeholder="0.0" />
+            <div class="muted">Elevation — 0° horizon, 90° zenith (same as sky gauge / rotctl)</div>
+            <input id="gotoEl" type="number" step="0.1" min="0" max="90" placeholder="0" />
           </div>
         </div>
         <div style="display:flex;gap:10px;margin-top:12px">
@@ -178,12 +209,12 @@ static const char kIndexHtml[] = R"HTML(
             <input id="cfgOff" type="number" step="0.1" placeholder="0" />
           </div>
           <div>
-            <div class="muted" title="Minimum allowed user elevation (deg). Clamps GoTo/Step/Park targets.">Min el (deg)</div>
-            <input id="cfgMin" type="number" step="0.1" placeholder="-20" />
+            <div class="muted" title="Dial 0° maps to this internal user value (advanced calibration).">Min el (deg)</div>
+            <input id="cfgMin" type="number" step="0.1" placeholder="0" />
           </div>
           <div>
-            <div class="muted" title="Maximum allowed user elevation (deg). Clamps GoTo/Step/Park targets.">Max el (deg)</div>
-            <input id="cfgMax" type="number" step="0.1" placeholder="70" />
+            <div class="muted" title="Dial 90° maps to this internal user value (advanced calibration).">Max el (deg)</div>
+            <input id="cfgMax" type="number" step="0.1" placeholder="90" />
           </div>
           <div>
             <div class="muted" title="Swap Pelco tilt up/down bits if motion direction is reversed vs position feedback.">Invert Pelco tilt wires (0/1)</div>
@@ -194,7 +225,7 @@ static const char kIndexHtml[] = R"HTML(
             <input id="cfgParkAz" type="number" step="0.1" placeholder="0" />
           </div>
           <div>
-            <div class="muted" title="Park elevation target in user degrees. Used by Park button and Hamlib K/\\park.">Park el (user deg)</div>
+            <div class="muted" title="Park elevation on the 0..90° dial (0=horizon). Saved to flash.">Park el (0..90°)</div>
             <input id="cfgParkEl" type="number" step="0.1" placeholder="0" />
           </div>
           <div>
@@ -271,8 +302,10 @@ static const char kIndexHtml[] = R"HTML(
   <script>
     const $ = (id) => document.getElementById(id);
     const connDot = $("connDot"), connText = $("connText");
-    const azVal = $("azVal"), elVal = $("elVal"), azBar=$("azBar"), elBar=$("elBar");
-    const elRangeText = $("elRangeText");
+    const azVal = $("azVal"), elVal = $("elVal"), elRangeText = $("elRangeText");
+    const skySvg = $("skySvg"), skyElRings = $("skyElRings"), skyLimits = $("skyLimits");
+    const skyBeam = $("skyBeam"), skyPos = $("skyPos"), skyTgtBeam = $("skyTgtBeam"), skyTgt = $("skyTgt");
+    const SKY = {cx:110, cy:110, R:98};
     const estopState = $("estopState");
     const estopBtn = $("estopBtn"), estopRelease = $("estopRelease");
     const stopBtn = $("stopBtn");
@@ -369,6 +402,85 @@ static const char kIndexHtml[] = R"HTML(
       if(c && c.ok !== false) loadCalibFromConfig(c);
     }
 
+    function skyAzToXY(azDeg, r){
+      const rad = (azDeg - 90) * Math.PI / 180;
+      return {x: SKY.cx + r * Math.cos(rad), y: SKY.cy + r * Math.sin(rad)};
+    }
+
+    function skyElToRadius(el, elMin, elMax){
+      const span = elMax - elMin;
+      if (span < 1e-6) return SKY.R;
+      const t = (elMax - el) / span;
+      return Math.max(0, Math.min(1, t)) * SKY.R;
+    }
+
+    function skyDescribeAzSector(azMin, azMax, r){
+      const a0 = ((azMin % 360) + 360) % 360;
+      let a1 = ((azMax % 360) + 360) % 360;
+      let sweep = a1 - a0;
+      if (sweep <= 0) sweep += 360;
+      const p0 = skyAzToXY(a0, r);
+      const p1 = skyAzToXY(a1, r);
+      const large = sweep > 180 ? 1 : 0;
+      return `M ${SKY.cx} ${SKY.cy} L ${p0.x.toFixed(2)} ${p0.y.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${p1.x.toFixed(2)} ${p1.y.toFixed(2)} Z`;
+    }
+
+    function skyDrawElevationRings(elMin, elMax){
+      if (!skyElRings) return;
+      const marks = [];
+      for (let el = 0; el <= 90; el += 30) {
+        if (el >= elMin - 0.5 && el <= elMax + 0.5) marks.push(el);
+      }
+      if (marks.indexOf(elMin) < 0) marks.unshift(elMin);
+      if (marks.indexOf(elMax) < 0) marks.push(elMax);
+      marks.sort((a,b)=>a-b);
+      const uniq = marks.filter((v,i,a)=>i===0 || Math.abs(v-a[i-1])>0.5);
+      let html = "";
+      for (const el of uniq) {
+        const r = skyElToRadius(el, elMin, elMax);
+        html += `<circle class="sky-ring" cx="${SKY.cx}" cy="${SKY.cy}" r="${r.toFixed(2)}"/>`;
+        const lbl = skyAzToXY(225, r);
+        html += `<text class="sky-el-lbl" x="${lbl.x.toFixed(1)}" y="${(lbl.y+3).toFixed(1)}" text-anchor="middle">${el.toFixed(0)}°</text>`;
+      }
+      skyElRings.innerHTML = html;
+    }
+
+    function skySetMarker(beam, dot, az, el, elMin, elMax){
+      const r = skyElToRadius(el, elMin, elMax);
+      const p = skyAzToXY(az, r);
+      beam.setAttribute("x2", p.x.toFixed(2));
+      beam.setAttribute("y2", p.y.toFixed(2));
+      dot.setAttribute("cx", p.x.toFixed(2));
+      dot.setAttribute("cy", p.y.toFixed(2));
+    }
+
+    function updateSkyGauge(s){
+      const elMin = 0;
+      const elMax = 90;
+      const az = typeof s.az === "number" ? s.az : 0;
+      const el = typeof s.el === "number" ? s.el : 0;
+      skyDrawElevationRings(elMin, elMax);
+      if (skyLimits) {
+        if (s.az_endstops && typeof s.az_min === "number" && typeof s.az_max === "number") {
+          skyLimits.innerHTML = `<path class="sky-limit" d="${skyDescribeAzSector(s.az_min, s.az_max, SKY.R)}"/>`;
+        } else {
+          skyLimits.innerHTML = "";
+        }
+      }
+      if (skyBeam && skyPos) skySetMarker(skyBeam, skyPos, az, el, elMin, elMax);
+      const hasTgt = !!s.has_target && typeof s.target_az === "number" && typeof s.target_el === "number";
+      if (skyTgt && skyTgtBeam) {
+        if (hasTgt) {
+          skyTgt.setAttribute("visibility", "visible");
+          skySetMarker(skyTgtBeam, skyTgt, s.target_az, s.target_el, elMin, elMax);
+        } else {
+          skyTgt.setAttribute("visibility", "hidden");
+          skyTgtBeam.setAttribute("x2", SKY.cx);
+          skyTgtBeam.setAttribute("y2", SKY.cy);
+        }
+      }
+    }
+
     async function pollStatus(){
       try{
         const res = await fetch("/api/status");
@@ -378,13 +490,8 @@ static const char kIndexHtml[] = R"HTML(
         connText.textContent = "Online";
         azVal.textContent = s.az.toFixed(2);
         elVal.textContent = s.el.toFixed(2);
-        azBar.style.width = ((s.az % 360)/360*100).toFixed(1)+"%";
-        const elMin = typeof s.el_min === "number" ? s.el_min : -20;
-        const elMax = typeof s.el_max === "number" ? s.el_max : 70;
-        const elSpan = elMax - elMin;
-        const elPct = elSpan > 1e-6 ? ((s.el - elMin) / elSpan * 100) : 0;
-        elBar.style.width = Math.max(0, Math.min(100, elPct)).toFixed(1)+"%";
-        if (elRangeText) elRangeText.textContent = "(range "+elMin.toFixed(0)+"°…"+elMax.toFixed(0)+"°)";
+        if (elRangeText) elRangeText.textContent = "0° horizon (edge) · 90° zenith (center)";
+        updateSkyGauge(s);
         estop = !!s.estop;
         estopState.textContent = estop ? "ENGAGED" : "OFF";
         estopBtn.classList.toggle("off", !estop);
@@ -435,8 +542,8 @@ static const char kIndexHtml[] = R"HTML(
     function loadCalibFromStatus(s){
       $("cfgScale").value = String(s.el_scale != null ? s.el_scale : 1);
       $("cfgOff").value = String(s.el_offset != null ? s.el_offset : 0);
-      $("cfgMin").value = String(s.el_min != null ? s.el_min : -20);
-      $("cfgMax").value = String(s.el_max != null ? s.el_max : 70);
+      $("cfgMin").value = String(s.el_min != null ? s.el_min : 0);
+      $("cfgMax").value = String(s.el_max != null ? s.el_max : 90);
       if ($("cfgTiltInv")) $("cfgTiltInv").value = s.tilt_cmd_invert ? "1" : "0";
       if ($("cfgParkAz") && s.park_az_deg != null) $("cfgParkAz").value = String(s.park_az_deg);
       if ($("cfgParkEl") && s.park_el_deg != null) $("cfgParkEl").value = String(s.park_el_deg);
@@ -465,8 +572,8 @@ static const char kIndexHtml[] = R"HTML(
       const body = {
         el_scale: parseFloat($("cfgScale").value || "1"),
         el_offset_deg: parseFloat($("cfgOff").value || "0"),
-        el_min_deg: parseFloat($("cfgMin").value || "-20"),
-        el_max_deg: parseFloat($("cfgMax").value || "70"),
+        el_min_deg: parseFloat($("cfgMin").value || "0"),
+        el_max_deg: parseFloat($("cfgMax").value || "90"),
         tilt_cmd_invert: parseInt($("cfgTiltInv").value || "0", 10) !== 0,
         park_az_deg: parseFloat($("cfgParkAz").value || "0"),
         park_el_deg: parseFloat($("cfgParkEl").value || "0"),
