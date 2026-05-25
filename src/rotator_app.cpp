@@ -68,6 +68,7 @@ static bool g_cfg_az_endstops = kAzimuthEndstopsDefault;
 static float g_cfg_az_min_deg = kAzimuthMinDegDefault;
 static float g_cfg_az_max_deg = kAzimuthMaxDegDefault;
 static float g_cfg_az_offset_deg = 0.0f;
+static bool g_cfg_az_pan_invert_180 = kAzimuthPanInvert180Default;
 static int g_cfg_track_max_pan = kMaxPanTiltSpeed;
 static int g_cfg_track_max_tilt = kMaxPanTiltSpeed;
 static float g_cfg_track_kp_pan = 2.0f;
@@ -135,6 +136,14 @@ static float azGetOffsetDeg() {
   return v;
 }
 
+static bool azPanInvert180() {
+  bool v = kAzimuthPanInvert180Default;
+  portENTER_CRITICAL(&g_el_cfg_mux);
+  v = g_cfg_az_pan_invert_180;
+  portEXIT_CRITICAL(&g_el_cfg_mux);
+  return v;
+}
+
 static uint32_t failsafeNoProgressMs() {
   uint32_t v = 4000;
   portENTER_CRITICAL(&g_el_cfg_mux);
@@ -150,6 +159,13 @@ static float normalizeAz0To360(float az) {
   if (az < 0.0f) az += 360.0f;
   if (az >= 360.0f) az -= 360.0f;
   return az;
+}
+
+// Pelco pan degrees -> internal raw az stored in g_az (before az_offset).
+static float pelcoPanToInternalAz(float panDeg) {
+  float a = normalizeAz0To360(panDeg);
+  if (azPanInvert180()) return normalizeAz0To360(a + 180.0f);
+  return a;
 }
 
 static float rawAzToUserAz(float rawAz) { return normalizeAz0To360(rawAz + azGetOffsetDeg()); }
@@ -318,6 +334,7 @@ static void loadElCfgFromPrefs() {
   g_cfg_az_min_deg = prefs.getFloat("az_min", kAzimuthMinDegDefault);
   g_cfg_az_max_deg = prefs.getFloat("az_max", kAzimuthMaxDegDefault);
   g_cfg_az_offset_deg = prefs.getFloat("az_off", 0.0f);
+  g_cfg_az_pan_invert_180 = prefs.getBool("pan_inv180", kAzimuthPanInvert180Default);
   g_cfg_track_max_pan = prefs.getInt("trk_max_p", kMaxPanTiltSpeed);
   g_cfg_track_max_tilt = prefs.getInt("trk_max_t", kMaxPanTiltSpeed);
   g_cfg_track_kp_pan = prefs.getFloat("trk_kp_p", 2.0f);
@@ -375,6 +392,7 @@ static void persistElCfgToPrefs() {
   prefs.putFloat("az_min", g_cfg_az_min_deg);
   prefs.putFloat("az_max", g_cfg_az_max_deg);
   prefs.putFloat("az_off", g_cfg_az_offset_deg);
+  prefs.putBool("pan_inv180", g_cfg_az_pan_invert_180);
   prefs.putInt("trk_max_p", g_cfg_track_max_pan);
   prefs.putInt("trk_max_t", g_cfg_track_max_tilt);
   prefs.putFloat("trk_kp_p", g_cfg_track_kp_pan);
@@ -569,7 +587,9 @@ static bool pelcoDQueryPosition(float& outAzDeg, float& outElDeg) {
   if (!okPan || !okTilt) return false;
 
   // Pan: 0..35999 at 0.01° resolution
-  outAzDeg = fmodf(static_cast<float>(panRaw) / static_cast<float>(kPelcoAngleScale) + 360.0f, 360.0f);
+  const float panDeg =
+      fmodf(static_cast<float>(panRaw) / static_cast<float>(kPelcoAngleScale) + 360.0f, 360.0f);
+  outAzDeg = pelcoPanToInternalAz(panDeg);
 
   const float tiltDeg = pelcoRawAngleToSignedDeg(tiltRaw);
   const float elDevice = kPelcoTiltPositionPositiveIsDown ? -tiltDeg : tiltDeg;
@@ -1400,6 +1420,7 @@ static void httpHandleClient(WiFiClient& client) {
     float lo = kElevationMinDegDefault;
     float hi = kElevationMaxDegDefault;
     bool tilt_inv = false;
+    bool pan_inv180 = kAzimuthPanInvert180Default;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
     bool az_endstops = kAzimuthEndstopsDefault;
@@ -1419,6 +1440,7 @@ static void httpHandleClient(WiFiClient& client) {
     lo = g_cfg_elevation_min_deg;
     hi = g_cfg_elevation_max_deg;
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    pan_inv180 = g_cfg_az_pan_invert_180;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
     az_endstops = g_cfg_az_endstops;
@@ -1436,16 +1458,16 @@ static void httpHandleClient(WiFiClient& client) {
     snprintf(
         buf, sizeof(buf),
         "{\"ok\":true,\"el_scale\":%.0f,\"el_offset_deg\":%.2f,\"el_min_deg\":%.2f,\"el_max_deg\":%.2f,"
-        "\"tilt_cmd_invert\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
+        "\"tilt_cmd_invert\":%s,\"az_pan_invert_180\":%s,\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
         "\"az_endstops\":%s,\"az_min_deg\":%.2f,\"az_max_deg\":%.2f,\"az_offset_deg\":%.2f,"
         "\"track_max_pan\":%d,\"track_max_tilt\":%d,\"track_kp_pan\":%.2f,\"track_kp_tilt\":%.2f,"
         "\"track_min_pan\":%d,\"track_min_tilt\":%d,\"failsafe_no_progress_ms\":%u}\n",
         static_cast<double>(scale), static_cast<double>(off), static_cast<double>(lo),
-        static_cast<double>(hi), tilt_inv ? "true" : "false", static_cast<double>(park_az),
-        static_cast<double>(park_el), az_endstops ? "true" : "false", static_cast<double>(az_min),
-        static_cast<double>(az_max), static_cast<double>(az_off), trk_max_p, trk_max_t,
-        static_cast<double>(trk_kp_p),
-        static_cast<double>(trk_kp_t), trk_min_p, trk_min_t, static_cast<unsigned>(fs_np_ms));
+        static_cast<double>(hi), tilt_inv ? "true" : "false", pan_inv180 ? "true" : "false",
+        static_cast<double>(park_az), static_cast<double>(park_el), az_endstops ? "true" : "false",
+        static_cast<double>(az_min), static_cast<double>(az_max), static_cast<double>(az_off),
+        trk_max_p, trk_max_t, static_cast<double>(trk_kp_p), static_cast<double>(trk_kp_t), trk_min_p,
+        trk_min_t, static_cast<unsigned>(fs_np_ms));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
@@ -1457,6 +1479,7 @@ static void httpHandleClient(WiFiClient& client) {
     float lo = kElevationMinDegDefault;
     float hi = kElevationMaxDegDefault;
     bool tilt_inv = false;
+    bool pan_inv180 = kAzimuthPanInvert180Default;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
     bool az_endstops = kAzimuthEndstopsDefault;
@@ -1476,6 +1499,7 @@ static void httpHandleClient(WiFiClient& client) {
     lo = g_cfg_elevation_min_deg;
     hi = g_cfg_elevation_max_deg;
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    pan_inv180 = g_cfg_az_pan_invert_180;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
     az_endstops = g_cfg_az_endstops;
@@ -1560,6 +1584,14 @@ static void httpHandleClient(WiFiClient& client) {
       return;
     }
     if (tilt_found) any = true;
+
+    bool pan_inv_found = false;
+    if (!parseJsonBoolField(body, "\"az_pan_invert_180\"", pan_inv180, pan_inv_found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (pan_inv_found) any = true;
 
     if (jsonKeyPresent(body, "\"track_max_pan\"")) {
       float v = 0.0f;
@@ -1783,6 +1815,7 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_az_min_deg = az_min;
     g_cfg_az_max_deg = az_max;
     g_cfg_az_offset_deg = az_off;
+    g_cfg_az_pan_invert_180 = pan_inv180;
     g_cfg_track_max_pan = trk_max_p;
     g_cfg_track_max_tilt = trk_max_t;
     g_cfg_track_kp_pan = trk_kp_p;
@@ -1815,6 +1848,7 @@ static void httpHandleClient(WiFiClient& client) {
     float scale = 1.0f;
     float off = 0.0f;
     bool tilt_inv = false;
+    bool pan_inv180 = kAzimuthPanInvert180Default;
     float park_az = kParkAzimuth;
     float park_el = kParkElevation;
     bool az_endstops = kAzimuthEndstopsDefault;
@@ -1834,6 +1868,7 @@ static void httpHandleClient(WiFiClient& client) {
     scale = g_cfg_elevation_scale;
     off = g_cfg_elevation_offset_deg;
     tilt_inv = g_cfg_pelco_tilt_cmd_invert;
+    pan_inv180 = g_cfg_az_pan_invert_180;
     park_az = g_cfg_park_az_deg;
     park_el = g_cfg_park_el_deg;
     az_endstops = g_cfg_az_endstops;

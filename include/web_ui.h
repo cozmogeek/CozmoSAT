@@ -245,6 +245,10 @@ static const char kIndexHtml[] = R"HTML(
             <input id="cfgAzOff" type="number" step="0.1" placeholder="0" />
           </div>
           <div>
+            <div class="muted" title="Add 180° to Pelco pan on read (common fix when az reads opposite). If az is correct with this on, set Az offset to 0.">Invert pan 180° (0/1)</div>
+            <input id="cfgAzPan180" type="number" step="1" min="0" max="1" placeholder="1" />
+          </div>
+          <div>
             <div class="muted" title="Safety margin (deg) used by Set Right/Left Stop buttons so limits are not exactly at the mechanical stop.">Az margin (deg)</div>
             <input id="cfgAzMargin" type="number" step="0.1" placeholder="5" />
           </div>
@@ -386,6 +390,7 @@ static const char kIndexHtml[] = R"HTML(
       if (c.az_min_deg != null) setNum("cfgAzMin", c.az_min_deg);
       if (c.az_max_deg != null) setNum("cfgAzMax", c.az_max_deg);
       if (c.az_offset_deg != null) setNum("cfgAzOff", c.az_offset_deg);
+      if (c.az_pan_invert_180 != null && $("cfgAzPan180")) $("cfgAzPan180").value = c.az_pan_invert_180 ? "1" : "0";
       if (c.track_max_pan != null) setNum("cfgTrkMaxPan", c.track_max_pan);
       if (c.track_max_tilt != null) setNum("cfgTrkMaxTilt", c.track_max_tilt);
       if (c.track_kp_pan != null) setNum("cfgTrkKpPan", c.track_kp_pan);
@@ -551,6 +556,7 @@ static const char kIndexHtml[] = R"HTML(
       if ($("cfgAzMin") && s.az_min != null) $("cfgAzMin").value = String(s.az_min);
       if ($("cfgAzMax") && s.az_max != null) $("cfgAzMax").value = String(s.az_max);
       if ($("cfgAzOff") && s.az_offset_deg != null) $("cfgAzOff").value = String(s.az_offset_deg);
+      if ($("cfgAzPan180") && s.az_pan_invert_180 != null) $("cfgAzPan180").value = s.az_pan_invert_180 ? "1" : "0";
       if ($("cfgTrkMaxPan") && s.track_max_pan != null) $("cfgTrkMaxPan").value = String(s.track_max_pan);
       if ($("cfgTrkMaxTilt") && s.track_max_tilt != null) $("cfgTrkMaxTilt").value = String(s.track_max_tilt);
       if ($("cfgTrkKpPan") && s.track_kp_pan != null) $("cfgTrkKpPan").value = String(s.track_kp_pan);
@@ -581,6 +587,7 @@ static const char kIndexHtml[] = R"HTML(
         az_min_deg: parseFloat($("cfgAzMin").value || "5"),
         az_max_deg: parseFloat($("cfgAzMax").value || "355"),
         az_offset_deg: parseFloat($("cfgAzOff").value || "0"),
+        az_pan_invert_180: parseInt($("cfgAzPan180").value || "1", 10) !== 0,
         track_max_pan: parseInt($("cfgTrkMaxPan").value || "55", 10),
         track_max_tilt: parseInt($("cfgTrkMaxTilt").value || "55", 10),
         track_kp_pan: parseFloat($("cfgTrkKpPan").value || "4.0"),

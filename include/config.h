@@ -74,6 +74,8 @@ static constexpr uint32_t kTrackQueryFailLimit = 40;
 static constexpr bool kAzimuthEndstopsDefault = true;
 static constexpr float kAzimuthMinDegDefault = 5.0f;
 static constexpr float kAzimuthMaxDegDefault = 355.0f;
+// Many Pelco-D heads report pan 180° opposite antenna north; flip on read into internal az.
+static constexpr bool kAzimuthPanInvert180Default = true;
 
 // Pelco pan/tilt speed 0–63
 static constexpr uint8_t kMaxPanTiltSpeed = 40;
