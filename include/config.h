@@ -20,6 +20,9 @@ static constexpr int kRs485RxPin  = RX_PIN;
 static constexpr int kRs485TxPin  = TX_PIN;
 // If your RS485 transceiver is auto-direction (no DE/RE pin exposed), set this true.
 static constexpr bool kRs485AutoDirection = AUTO_DIRECTION;
+// RS485 mutex lock timeout. Never block tasks forever on the bus.
+// Must be > (worst-case) Pelco position query time (~2 * kPelcoQueryTimeoutMs).
+static constexpr uint32_t kRs485MutexTimeoutMs = 300;
 // Direction control pin (only used when kRs485AutoDirection == false).
 // ESP32 Arduino pin numbers are GPIO numbers; avoid Dn board aliases on ESP32-C3.
 static constexpr int kRs485DeRePin = 5; // HIGH = transmit (MAX485 DE+RE)
@@ -47,10 +50,12 @@ static constexpr bool kPelcoTiltPositionPositiveIsDown = false;
 
 // User-space elevation: el_user = scale * el_device + offset_deg (defaults; overridden by NVS).
 // el_device = signed Pelco tilt degrees after kPelcoTiltPositionPositiveIsDown.
+// User elevation span (UI / HTTP / park): 0° = horizon, 90° = zenith (Hamlib-style dial).
 static constexpr float kElevationUserScaleDefault = -1.0f;
-static constexpr float kElevationUserOffsetDegDefault = 0.0f;
-static constexpr float kElevationMinDegDefault = -20.0f;
-static constexpr float kElevationMaxDegDefault = 70.0f;
+// With scale=-1: el_user = -el_device + offset → device 90° reads as user 0° (typical PTZ).
+static constexpr float kElevationUserOffsetDegDefault = 90.0f;
+static constexpr float kElevationMinDegDefault = 0.0f;
+static constexpr float kElevationMaxDegDefault = 90.0f;
 
 // Open-loop estimated rates (deg/s) — calibrate against your hardware
 static constexpr float kAzRateDegPerSec = 12.0f;
@@ -69,6 +74,8 @@ static constexpr uint32_t kTrackQueryFailLimit = 40;
 static constexpr bool kAzimuthEndstopsDefault = true;
 static constexpr float kAzimuthMinDegDefault = 5.0f;
 static constexpr float kAzimuthMaxDegDefault = 355.0f;
+// Many Pelco-D heads report pan 180° opposite antenna north; flip on read into internal az.
+static constexpr bool kAzimuthPanInvert180Default = true;
 
 // Pelco pan/tilt speed 0–63
 static constexpr uint8_t kMaxPanTiltSpeed = 40;
