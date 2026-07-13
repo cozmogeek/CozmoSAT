@@ -13,84 +13,113 @@
 // TCP listen port (Hamlib rotctld default)
 static constexpr uint16_t kRotctldPort = 4533;
 
-// RS485 UART
-static constexpr uint32_t kRsSerialPortNum = 1;
-// RS485 UART pins (adjust to your wiring)
-static constexpr int kRs485RxPin  = RX_PIN;
-static constexpr int kRs485TxPin  = TX_PIN;
-// If your RS485 transceiver is auto-direction (no DE/RE pin exposed), set this true.
-static constexpr bool kRs485AutoDirection = AUTO_DIRECTION;
-// RS485 mutex lock timeout. Never block tasks forever on the bus.
-// Must be > (worst-case) Pelco position query time (~2 * kPelcoQueryTimeoutMs).
-static constexpr uint32_t kRs485MutexTimeoutMs = 300;
-// Direction control pin (only used when kRs485AutoDirection == false).
-// ESP32 Arduino pin numbers are GPIO numbers; avoid Dn board aliases on ESP32-C3.
-static constexpr int kRs485DeRePin = 5; // HIGH = transmit (MAX485 DE+RE)
-static constexpr uint32_t kRs485Baud = 2400; // common for Pelco-D/P
+// --- Provisional TMC2209 + limit pins (override in platformio.ini) ---
+#ifndef AZ_STEP_PIN
+#define AZ_STEP_PIN 16
+#endif
+#ifndef AZ_DIR_PIN
+#define AZ_DIR_PIN 17
+#endif
+#ifndef EL_STEP_PIN
+#define EL_STEP_PIN 18
+#endif
+#ifndef EL_DIR_PIN
+#define EL_DIR_PIN 19
+#endif
+#ifndef STEPPER_EN_PIN
+#define STEPPER_EN_PIN 23
+#endif
+#ifndef TMC_UART_RX_PIN
+#define TMC_UART_RX_PIN 26
+#endif
+#ifndef TMC_UART_TX_PIN
+#define TMC_UART_TX_PIN 27
+#endif
+#ifndef AZ_REED_PIN
+#define AZ_REED_PIN 21
+#endif
+#ifndef EL_MIN_PIN
+#define EL_MIN_PIN 32
+#endif
+#ifndef EL_MAX_PIN
+#define EL_MAX_PIN 33
+#endif
+#ifndef AZ_DIAG_PIN
+#define AZ_DIAG_PIN 34
+#endif
+#ifndef EL_DIAG_PIN
+#define EL_DIAG_PIN 35
+#endif
 
-enum class PelcoProtocol : uint8_t { D, P };
+static constexpr int kAzStepPin = AZ_STEP_PIN;
+static constexpr int kAzDirPin = AZ_DIR_PIN;
+static constexpr int kElStepPin = EL_STEP_PIN;
+static constexpr int kElDirPin = EL_DIR_PIN;
+static constexpr int kStepperEnPin = STEPPER_EN_PIN;
+static constexpr int kTmcUartRxPin = TMC_UART_RX_PIN;
+static constexpr int kTmcUartTxPin = TMC_UART_TX_PIN;
+static constexpr int kAzReedPin = AZ_REED_PIN;
+static constexpr int kElMinPin = EL_MIN_PIN;
+static constexpr int kElMaxPin = EL_MAX_PIN;
+static constexpr int kAzDiagPin = AZ_DIAG_PIN;
+static constexpr int kElDiagPin = EL_DIAG_PIN;
 
-// Output protocol on RS485.
-static constexpr PelcoProtocol kPelcoProtocol = PelcoProtocol::D;
+// Shared UART for both TMC2209s (MS1/MS2 set address).
+static constexpr uint32_t kTmcUartBaud = 115200;
+static constexpr uint8_t kTmcAzAddress = 0;
+static constexpr uint8_t kTmcElAddress = 1;
+static constexpr float kTmcRsenseOhm = 0.11f;
+static constexpr uint16_t kTmcRunCurrentMaDefault = 800;
+static constexpr uint16_t kTmcHoldCurrentMaDefault = 400;
+static constexpr uint16_t kTmcMicrosteps = 4;  // 1/4
 
-// Camera address.
-// - Pelco-D: 1–255
-// - Pelco-P: 1–32 (wire value is address-1)
-static constexpr uint8_t kPelcoAddress = 1;
+// Active-low enable on typical TMC2209 breakouts.
+static constexpr bool kStepperEnActiveLow = true;
 
-// If true, `p` / `\get_pos` will query the PTZ over RS485 (Pelco-D) for pan/tilt
-// position instead of returning the controller's internal estimate.
-static constexpr bool kPelcoQueryPositionOverRs485 = true;
-static constexpr uint32_t kPelcoQueryTimeoutMs = 80;
-static constexpr uint16_t kPelcoAngleScale = 100; // 0.01° resolution -> 100 counts/degree
-// Some Pelco-D PTZs report positive tilt counts as "down". Set false if positive
-// Pelco tilt counts correspond to positive el_device (before user mapping below).
-// Antenna vs camera framing is adjusted with kElevationUser* (NVS / HTTP / defaults).
-static constexpr bool kPelcoTiltPositionPositiveIsDown = false;
+// Limit / reed: true = active when pin reads LOW (common NC-to-GND wiring).
+static constexpr bool kReedActiveLow = true;
+static constexpr bool kElMinActiveLow = true;
+static constexpr bool kElMaxActiveLow = true;
 
-// User-space elevation: el_user = scale * el_device + offset_deg (defaults; overridden by NVS).
-// el_device = signed Pelco tilt degrees after kPelcoTiltPositionPositiveIsDown.
-// User elevation span (UI / HTTP / park): 0° = horizon, 90° = zenith (Hamlib-style dial).
-static constexpr float kElevationUserScaleDefault = -1.0f;
-// With scale=-1: el_user = -el_device + offset → device 90° reads as user 0° (typical PTZ).
-static constexpr float kElevationUserOffsetDegDefault = 90.0f;
-static constexpr float kElevationMinDegDefault = 0.0f;
-static constexpr float kElevationMaxDegDefault = 90.0f;
+// User azimuth: signed degrees, 0 = north, ±270 travel window (540° total).
+static constexpr float kAzUserMinDeg = -270.0f;
+static constexpr float kAzUserMaxDeg = 270.0f;
+static constexpr float kElUserMinDeg = 0.0f;
+static constexpr float kElUserMaxDeg = 90.0f;
 
-// Open-loop estimated rates (deg/s) — calibrate against your hardware
-static constexpr float kAzRateDegPerSec = 12.0f;
-static constexpr float kElRateDegPerSec = 8.0f;
+// Defaults until NVS calibration (steps at 1/4 microstepping).
+static constexpr float kAzStepsPerDegDefault = 100.0f;
+static constexpr float kElStepsPerDegDefault = 100.0f;
+static constexpr float kAzNorthOffsetDegDefault = 0.0f;
 
-// Control loop
-static constexpr uint32_t kControlPeriodMs = 100;
-static constexpr float kAngleEpsilonDeg = 0.5f;
-// While jogging (velocity moves), re-sync open-loop az/el from Pelco this often (0 = never).
-static constexpr uint32_t kJogPositionQueryPeriodMs = 150;
-// Tracking: consecutive RS485 position query failures before failsafe stop (100ms cadence → ~4s).
-static constexpr uint32_t kTrackQueryFailLimit = 40;
+static constexpr float kMaxSpeedAzDegPerSecDefault = 12.0f;
+static constexpr float kMaxSpeedElDegPerSecDefault = 8.0f;
+static constexpr float kAccelAzDegPerSec2Default = 40.0f;
+static constexpr float kAccelElDegPerSec2Default = 30.0f;
+static constexpr float kHomeSpeedAzDegPerSecDefault = 4.0f;
+static constexpr float kHomeSpeedElDegPerSecDefault = 3.0f;
+static constexpr float kTestJogDegDefault = 5.0f;
 
-// Azimuth end-stops (runtime/NVS). If enabled, absolute tracking will avoid wrapping through 0°
-// by constraining motion to [az_min, az_max] in 0..360 user degrees.
-static constexpr bool kAzimuthEndstopsDefault = true;
-static constexpr float kAzimuthMinDegDefault = 5.0f;
-static constexpr float kAzimuthMaxDegDefault = 355.0f;
-// Many Pelco-D heads report pan 180° opposite antenna north; flip on read into internal az.
-static constexpr bool kAzimuthPanInvert180Default = true;
+static constexpr uint32_t kControlPeriodMs = 20;
+static constexpr float kAngleEpsilonDeg = 0.25f;
+static constexpr uint32_t kAzPosSavePeriodMs = 10000;
 
-// Pelco pan/tilt speed 0–63
-static constexpr uint8_t kMaxPanTiltSpeed = 40;
+static constexpr bool kHomeOnBootDefault = false;
+static constexpr bool kAzDirInvertDefault = false;
+static constexpr bool kElDirInvertDefault = false;
 
-// Hamlib NET rotctl: \dump_state (see netrotctl.c / rot_set_position range checks).
-// Elevation on the rotctl TCP port is standard Hamlib: 0..90° (above horizon).
-// It is linearly mapped to/from user (antenna) elevation [el_min, el_max] in NVS.
+// StallGuard threshold 0 = disabled. Higher = more sensitive on TMC2209 (typical 0–255).
+static constexpr int kStallGuardThAzDefault = 0;
+static constexpr int kStallGuardThElDefault = 0;
+
+// Hamlib NET rotctl
 static constexpr int kHamlibDumpStateModel = 2;
-static constexpr double kDumpStateMinAz = 0.0;
-static constexpr double kDumpStateMaxAz = 360.0;
+static constexpr double kDumpStateMinAz = static_cast<double>(kAzUserMinDeg);
+static constexpr double kDumpStateMaxAz = static_cast<double>(kAzUserMaxDeg);
 static constexpr float kRotctlHamlibElMinDeg = 0.0f;
 static constexpr float kRotctlHamlibElMaxDeg = 90.0f;
 
 static constexpr float kParkAzimuth = 0.0f;
-// Default park elevation in **user** (antenna) degrees; overridden by NVS `park_el` after first save.
 static constexpr float kParkElevation = 0.0f;
 
-static constexpr const char kRotctlGetInfoModel[] = "PTS-3050DZ ESP32";
+static constexpr const char kRotctlGetInfoModel[] = "PTS-3050DZ ESP32 TMC2209";
