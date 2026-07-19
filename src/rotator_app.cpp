@@ -3,7 +3,9 @@
  * Compatible with `rotctl -m 2 -r host[:4533]` (NET rotctl).
  */
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WiFi.h>
 #include <cctype>
 #include <cmath>
@@ -221,6 +223,56 @@ static void engageEstop() {
   cmdStopNoReply();
   steppers::setDriversEnabled(false);
   logbuf::println("E-STOP engaged");
+}
+
+static void setupOta() {
+  if (strlen(OTA_PASSWORD) == 0) {
+    logbuf::println("OTA disabled: OTA_PASSWORD is empty");
+    return;
+  }
+
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+
+  ArduinoOTA.onStart([]() {
+    // Never allow an OTA flash while either axis can move.
+    engageEstop();
+    const char* type = (ArduinoOTA.getCommand() == U_FLASH) ? "firmware" : "filesystem";
+    logbuf::printf("OTA start: %s\n", type);
+  });
+  ArduinoOTA.onEnd([]() { logbuf::println("OTA complete; rebooting"); });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    static unsigned int last_percent = 101;
+    const unsigned int percent = total ? (progress * 100U) / total : 0U;
+    if (percent != last_percent && (percent % 10U == 0U || percent == 100U)) {
+      last_percent = percent;
+      logbuf::printf("OTA progress: %u%%\n", percent);
+    }
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    const char* reason = "unknown";
+    switch (error) {
+      case OTA_AUTH_ERROR:
+        reason = "auth";
+        break;
+      case OTA_BEGIN_ERROR:
+        reason = "begin";
+        break;
+      case OTA_CONNECT_ERROR:
+        reason = "connect";
+        break;
+      case OTA_RECEIVE_ERROR:
+        reason = "receive";
+        break;
+      case OTA_END_ERROR:
+        reason = "end";
+        break;
+    }
+    logbuf::printf("OTA error %u: %s\n", static_cast<unsigned>(error), reason);
+  });
+
+  ArduinoOTA.begin();
+  logbuf::printf("OTA ready: %s.local (password protected)\n", OTA_HOSTNAME);
 }
 
 static void controlTask(void* /*param*/) {
@@ -751,6 +803,83 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<unsigned>(el_comm.ifcnt));
 }
 
+static bool otaPasswordMatches(const String& supplied) {
+  const size_t expected_len = strlen(OTA_PASSWORD);
+  if (supplied.length() != expected_len || expected_len == 0) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < expected_len; ++i) {
+    diff |= static_cast<uint8_t>(supplied[i] ^ OTA_PASSWORD[i]);
+  }
+  return diff == 0;
+}
+
+static void httpHandleFirmwareUpload(WiFiClient& client, int contentLength) {
+  if (contentLength <= 0) {
+    httpWriteSimple(client, "411 Length Required", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"missing_firmware_length\"}\n");
+    return;
+  }
+
+  engageEstop();
+  logbuf::printf("web OTA start: %d bytes\n", contentLength);
+
+  if (!Update.begin(static_cast<size_t>(contentLength), U_FLASH)) {
+    logbuf::printf("web OTA begin failed: error=%u\n", static_cast<unsigned>(Update.getError()));
+    httpWriteSimple(client, "507 Insufficient Storage", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"update_begin_failed\"}\n");
+    return;
+  }
+
+  uint8_t chunk[1024];
+  int remaining = contentLength;
+  uint32_t last_data_ms = millis();
+  int last_logged_percent = -1;
+  bool write_ok = true;
+
+  while (remaining > 0) {
+    const int available = client.available();
+    if (available > 0) {
+      const size_t wanted =
+          static_cast<size_t>(min(remaining, min(available, static_cast<int>(sizeof(chunk)))));
+      const int received = client.read(chunk, wanted);
+      if (received <= 0) continue;
+      last_data_ms = millis();
+      if (Update.write(chunk, static_cast<size_t>(received)) != static_cast<size_t>(received)) {
+        write_ok = false;
+        break;
+      }
+      remaining -= received;
+      const int percent = ((contentLength - remaining) * 100) / contentLength;
+      if (percent / 10 != last_logged_percent / 10) {
+        last_logged_percent = percent;
+        logbuf::printf("web OTA progress: %d%%\n", percent);
+      }
+    } else {
+      if (!client.connected() || (millis() - last_data_ms) > 15000) {
+        write_ok = false;
+        break;
+      }
+      delay(1);
+    }
+  }
+
+  if (!write_ok || remaining != 0 || !Update.end() || !Update.isFinished()) {
+    const unsigned error = static_cast<unsigned>(Update.getError());
+    Update.abort();
+    logbuf::printf("web OTA failed: remaining=%d error=%u\n", remaining, error);
+    httpWriteSimple(client, "500 Internal Server Error", "application/json; charset=utf-8",
+                    "{\"ok\":false,\"error\":\"update_write_failed\"}\n");
+    return;
+  }
+
+  logbuf::println("web OTA complete; rebooting");
+  httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                  "{\"ok\":true,\"rebooting\":true}\n");
+  client.flush();
+  delay(500);
+  ESP.restart();
+}
+
 static void httpHandleClient(WiFiClient& client) {
   String line = client.readStringUntil('\n');
   line.trim();
@@ -765,6 +894,7 @@ static void httpHandleClient(WiFiClient& client) {
   String path = (sp1 >= 0 && sp2 >= 0) ? line.substring(sp1 + 1, sp2) : String();
 
   int contentLength = 0;
+  String otaPassword;
   while (client.connected()) {
     String h = client.readStringUntil('\n');
     h.trim();
@@ -773,6 +903,9 @@ static void httpHandleClient(WiFiClient& client) {
     hu.toLowerCase();
     if (hu.startsWith("content-length:")) {
       contentLength = h.substring(strlen("Content-Length:")).toInt();
+    } else if (hu.startsWith("x-ota-password:")) {
+      otaPassword = h.substring(strlen("X-OTA-Password:"));
+      otaPassword.trim();
     }
   }
 
@@ -796,6 +929,17 @@ static void httpHandleClient(WiFiClient& client) {
     char buf[1500];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
+    return;
+  }
+
+  if (method == "POST" && path == "/api/ota/web") {
+    if (!otaPasswordMatches(otaPassword)) {
+      logbuf::println("web OTA rejected: bad password");
+      httpWriteSimple(client, "401 Unauthorized", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_ota_password\"}\n");
+      return;
+    }
+    httpHandleFirmwareUpload(client, contentLength);
     return;
   }
 
@@ -1146,6 +1290,7 @@ void rotator_app_setup() {
   }
   if (WiFi.status() == WL_CONNECTED) {
     logbuf::printf("wifi ok ip=%s\n", WiFi.localIP().toString().c_str());
+    setupOta();
   } else {
     logbuf::println("wifi FAILED");
   }
@@ -1166,4 +1311,9 @@ void rotator_app_setup() {
   }
 }
 
-void rotator_app_loop() { delay(1000); }
+void rotator_app_loop() {
+  if (WiFi.status() == WL_CONNECTED && strlen(OTA_PASSWORD) > 0) {
+    ArduinoOTA.handle();
+  }
+  delay(5);
+}

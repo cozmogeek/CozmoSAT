@@ -64,7 +64,7 @@ static const char kIndexHtml[] = R"HTML(
     .sky-tgt { stroke:var(--ok); stroke-width:1.5; stroke-dasharray:4 3; }
     .sky-tgt-dot { fill:var(--ok); }
     .muted { color:var(--muted); font-size:0.85rem; }
-    input[type=number], input[type=text] {
+    input[type=number], input[type=text], input[type=password], input[type=file] {
       width:100%; background:#0c1424; color:var(--text); border:1px solid var(--line);
       border-radius:8px; padding:8px; margin-top:4px;
     }
@@ -207,6 +207,18 @@ static const char kIndexHtml[] = R"HTML(
           <button id="testAzPlus" class="btn">Test Az +</button>
           <button id="testElMinus" class="btn">Test El −</button>
           <button id="testElPlus" class="btn">Test El +</button>
+        </div>
+      </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">
+        <h2>Firmware update</h2>
+        <div class="muted">Select the PlatformIO <code>firmware.bin</code>. Motion stops and the drivers disable before flashing.</div>
+        <div class="grid2" style="margin-top:8px">
+          <div><div class="muted">Firmware file</div><input id="otaFile" type="file" accept=".bin,application/octet-stream" /></div>
+          <div><div class="muted">OTA password</div><input id="otaPassword" type="password" autocomplete="current-password" /></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:10px">
+          <button id="otaUploadBtn" class="btn danger">Upload and reboot</button>
+          <span id="otaStatus" class="muted"></span>
         </div>
       </div>
     </div>
@@ -402,6 +414,43 @@ $("testDriversBtn").onclick = async () => {
   showDriverState("tmcElState", s.el.ok, s.el.status, s.el.version, s.el.ifcnt);
 };
 
+$("otaUploadBtn").onclick = () => {
+  const file = $("otaFile").files[0];
+  const password = $("otaPassword").value;
+  if (!file) { alert("Select firmware.bin first"); return; }
+  if (!password) { alert("Enter the OTA password"); return; }
+  if (!confirm("Stop motion, install " + file.name + ", and reboot?")) return;
+
+  const btn = $("otaUploadBtn");
+  const status = $("otaStatus");
+  btn.disabled = true;
+  status.textContent = "Uploading 0%";
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/ota/web");
+  xhr.setRequestHeader("Content-Type", "application/octet-stream");
+  xhr.setRequestHeader("X-OTA-Password", password);
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable) status.textContent = "Uploading " + Math.round(ev.loaded * 100 / ev.total) + "%";
+  };
+  xhr.onload = () => {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      status.textContent = "Installed. Rebooting…";
+      setTimeout(() => location.reload(), 8000);
+    } else {
+      let message = "Update failed (" + xhr.status + ")";
+      try { message = JSON.parse(xhr.responseText).error || message; } catch (e) {}
+      status.textContent = message;
+      btn.disabled = false;
+    }
+  };
+  xhr.onerror = () => {
+    status.textContent = "Connection lost during upload";
+    btn.disabled = false;
+  };
+  xhr.send(file);
+};
+
 $("cfgToggleBtn").onclick = () => {
   const p = $("cfgPanel");
   p.classList.toggle("open");
@@ -428,8 +477,8 @@ $("cfgSaveBtn").onclick = async () => {
     el_steps_per_deg: parseFloat($("cfgElSpd").value),
     sg_th_az: parseInt($("cfgSgAz").value||"0",10),
     sg_th_el: parseInt($("cfgSgEl").value||"0",10),
-    irun_ma: parseInt($("cfgIrun").value||"800",10),
-    ihold_ma: parseInt($("cfgIhold").value||"400",10),
+    irun_ma: parseInt($("cfgIrun").value||"1200",10),
+    ihold_ma: parseInt($("cfgIhold").value||"600",10),
     home_on_boot: $("cfgHomeBoot").checked,
     az_dir_invert: $("cfgAzInv").checked,
     el_dir_invert: $("cfgElInv").checked

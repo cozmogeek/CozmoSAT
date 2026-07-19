@@ -16,8 +16,8 @@ struct MotionConfig {
   bool el_dir_invert = false;
   int sg_th_az = 0;
   int sg_th_el = 0;
-  uint16_t irun_ma = 800;
-  uint16_t ihold_ma = 400;
+  uint16_t irun_ma = 1200;
+  uint16_t ihold_ma = 600;
 };
 
 struct DriverCommunication {

@@ -10,6 +10,14 @@
 #define WIFI_PASS ""
 #endif
 
+// ArduinoOTA (PlatformIO wireless upload)
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "pts-3050dz"
+#endif
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
+
 // TCP listen port (Hamlib rotctld default)
 static constexpr uint16_t kRotctldPort = 4533;
 
@@ -69,9 +77,13 @@ static constexpr uint32_t kTmcUartBaud = 115200;
 static constexpr uint8_t kTmcAzAddress = 0;
 static constexpr uint8_t kTmcElAddress = 1;
 static constexpr float kTmcRsenseOhm = 0.11f;
-static constexpr uint16_t kTmcRunCurrentMaDefault = 800;
-static constexpr uint16_t kTmcHoldCurrentMaDefault = 400;
+// RMS current once UART is live (hardware pot/jumper defaults are ignored).
+// Raise further in the UI if it still stalls under load; stay within your motor rating.
+static constexpr uint16_t kTmcRunCurrentMaDefault = 1200;
+static constexpr uint16_t kTmcHoldCurrentMaDefault = 600;
 static constexpr uint16_t kTmcMicrosteps = 4;  // 1/4
+// spreadCycle = more torque / less skipping under load; stealthChop is quieter but weaker.
+static constexpr bool kTmcUseSpreadCycle = true;
 
 // Active-low enable on typical TMC2209 breakouts.
 static constexpr bool kStepperEnActiveLow = true;

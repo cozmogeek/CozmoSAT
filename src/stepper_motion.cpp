@@ -75,7 +75,7 @@ static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16
   drv.blank_time(24);
   drv.rms_current(irun, static_cast<float>(ihold) / static_cast<float>(irun > 0 ? irun : 1));
   drv.microsteps(kTmcMicrosteps);
-  drv.en_spreadCycle(false);
+  drv.en_spreadCycle(kTmcUseSpreadCycle);
   drv.pwm_autoscale(true);
   if (sg_th > 0) {
     drv.TCOOLTHRS(0xFFFFF);

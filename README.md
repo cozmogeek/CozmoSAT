@@ -13,6 +13,23 @@ pio device monitor
 
 Default serial speed is **115200**. Set `upload_port` / `monitor_port` in [`platformio.ini`](platformio.ini) if needed.
 
+### WiFi OTA updates
+
+The first flash must use USB. After the controller joins WiFi, upload wirelessly with:
+
+```bash
+pio run -e esp32dev-ota -t upload
+```
+
+OTA hostname and password are configured in `platformio.ini` (`OTA_HOSTNAME`,
+`OTA_PASSWORD`, `upload_port`, and `--auth`). The current hostname is
+`pts-3050dz.local`. The motors are stopped and disabled before an update starts.
+
+The Configuration panel also supports browser uploads. Build the USB environment,
+then select `.pio/build/esp32dev/firmware.bin`, enter the same OTA password, and
+click **Upload and reboot**. The password is sent over LAN HTTP, so use this only
+on a trusted network.
+
 ## WiFi
 
 Set credentials via `build_flags` in `platformio.ini` (`WIFI_SSID` / `WIFI_PASS`) or edit fallbacks in [`include/config.h`](include/config.h).
@@ -70,6 +87,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/cal/az` `/api/cal/el` | Steps/degree calibration |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |
 | POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
+| POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |
 | POST | `/api/estop/on` `/api/estop/off` | Soft e-stop (disables drivers) |
 
 ## NVS (`rotcfg`)
