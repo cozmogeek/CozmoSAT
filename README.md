@@ -63,8 +63,9 @@ Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2).
 
 1. Leave **Home on startup** unchecked (default).
 2. Use **Test Az ± / El ±** (~5°) and **Invert direction** checkboxes until sense is correct.
-3. Run **Cal Az** (reed → 360° → reed) and **Cal El** (min → max = 90°).
-4. Set north offset / park, then **Home**. Enable home-on-boot when ready.
+3. Run **Cal Az** (reed → 360° → reed). Its measured steps/degree is applied to both axes.
+4. Click **Home elevation to 0° endstop**. It seeks the lower switch and sets that position to 0°.
+5. Set north offset / park, then **Home**. Enable home-on-boot when ready.
 
 ## Hamlib / rotctl
 
@@ -84,7 +85,8 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/goto` | `{az,el}` absolute user pose |
 | POST | `/api/step` `/api/park` `/api/stop` | Step / park / stop |
 | POST | `/api/home` | Reed + el-min home |
-| POST | `/api/cal/az` `/api/cal/el` | Steps/degree calibration |
+| POST | `/api/cal/az` | Calibrate shared az/el steps per degree from one az revolution |
+| POST | `/api/el/zero` | Seek the elevation-min endstop and set it to 0° |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |
 | POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
 | POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |

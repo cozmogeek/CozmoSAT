@@ -276,17 +276,23 @@ void moveToUser(float azDeg, float elDeg) {
 }
 
 void startJog(int dirBits, float speedScale01to1) {
-  if (!g_drivers_enabled || !g_az || !g_el) return;
   if (speedScale01to1 < 0.05f) speedScale01to1 = 0.05f;
   if (speedScale01to1 > 1.0f) speedScale01to1 = 1.0f;
+  startJogAtDegPerSec(dirBits, g_cfg.vmax_az_deg_s * speedScale01to1, g_cfg.vmax_el_deg_s * speedScale01to1);
+}
+
+void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
+  if (!g_drivers_enabled || !g_az || !g_el) return;
+  if (azDegPerSec < 0.05f) azDegPerSec = 0.05f;
+  if (elDegPerSec < 0.05f) elDegPerSec = 0.05f;
 
   const bool left = (dirBits & (1 << 3)) || (dirBits & (1 << 5)) || (dirBits & (1 << 7));
   const bool right = (dirBits & (1 << 4)) || (dirBits & (1 << 6)) || (dirBits & (1 << 8));
   const bool up = (dirBits & (1 << 1)) || (dirBits & (1 << 5)) || (dirBits & (1 << 6));
   const bool down = (dirBits & (1 << 2)) || (dirBits & (1 << 7)) || (dirBits & (1 << 8));
 
-  g_az->setSpeedInHz(degPerSecToHz(g_cfg.vmax_az_deg_s * speedScale01to1, g_cfg.az_steps_per_deg));
-  g_el->setSpeedInHz(degPerSecToHz(g_cfg.vmax_el_deg_s * speedScale01to1, g_cfg.el_steps_per_deg));
+  g_az->setSpeedInHz(degPerSecToHz(azDegPerSec, g_cfg.az_steps_per_deg));
+  g_el->setSpeedInHz(degPerSecToHz(elDegPerSec, g_cfg.el_steps_per_deg));
   g_az->setAcceleration(degPerSec2ToAccel(g_cfg.accel_az_deg_s2, g_cfg.az_steps_per_deg));
   g_el->setAcceleration(degPerSec2ToAccel(g_cfg.accel_el_deg_s2, g_cfg.el_steps_per_deg));
 

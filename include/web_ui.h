@@ -198,7 +198,8 @@ static const char kIndexHtml[] = R"HTML(
         <button id="cfgSaveBtn" class="btn primary">Save</button>
         <button id="homeBtn" class="btn primary">Home</button>
         <button id="calAzBtn" class="btn">Cal Az (360° reed)</button>
-        <button id="calElBtn" class="btn">Cal El (min→max)</button>
+        <button id="zeroAzBtn" class="btn">Home azimuth to 0° reed</button>
+        <button id="zeroElBtn" class="btn">Home elevation to 0° endstop</button>
       </div>
       <div style="margin-top:12px">
         <div class="muted" style="margin-bottom:6px">Direction test (~5° jogs)</div>
@@ -274,7 +275,7 @@ function drawRings() {
 drawRings();
 
 function setMotionDisabled(estop) {
-  ["gotoBtn","parkBtn","upBtn","downBtn","leftBtn","rightBtn","homeBtn","calAzBtn","calElBtn",
+  ["gotoBtn","parkBtn","upBtn","downBtn","leftBtn","rightBtn","homeBtn","calAzBtn","zeroAzBtn","zeroElBtn",
    "testAzMinus","testAzPlus","testElMinus","testElPlus"].forEach(id => {
     const el = $(id); if (el) el.disabled = !!estop;
   });
@@ -364,7 +365,18 @@ async function pollStatus() {
   }
 }
 
+function logHasSelection() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const log = $("log");
+  if (!log) return false;
+  const node = sel.anchorNode;
+  return !!(node && log.contains(node));
+}
+
 async function pollLog() {
+  // Appending text rebuilds the node and clears selection — pause while selected.
+  if (logHasSelection()) return;
   try {
     const r = await fetch("/api/log?since=" + logCursor);
     const t = await r.text();
@@ -398,7 +410,16 @@ $("estopBtn").onclick = () => post("/api/estop/on");
 $("estopRelease").onclick = () => post("/api/estop/off");
 $("homeBtn").onclick = () => post("/api/home");
 $("calAzBtn").onclick = () => post("/api/cal/az");
-$("calElBtn").onclick = () => post("/api/cal/el");
+$("zeroAzBtn").onclick = () => {
+  if (confirm("Home azimuth using the saved position and set the reed position to 0°?")) {
+    post("/api/az/zero");
+  }
+};
+$("zeroElBtn").onclick = () => {
+  if (confirm("Move elevation down to its minimum endstop and set that position to 0°?")) {
+    post("/api/el/zero");
+  }
+};
 $("testAzMinus").onclick = () => post("/api/test/jog", {axis:"az", dir:-1});
 $("testAzPlus").onclick = () => post("/api/test/jog", {axis:"az", dir:1});
 $("testElMinus").onclick = () => post("/api/test/jog", {axis:"el", dir:-1});

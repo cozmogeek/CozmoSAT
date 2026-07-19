@@ -22,8 +22,9 @@ namespace home {
 
 enum class Phase : uint8_t {
   Idle = 0,
-  AzSeekReed,
-  AzUnwind,
+  AzSeekReedLeft,
+  AzSeekReedRight,
+  AzClearReedRight,
   ElSeekMin,
   CalAzSeekFirst,
   CalAzLeave,
@@ -45,6 +46,8 @@ const char* phaseName();
 const char* lastError();
 
 bool startHome(float homeSpeedAzDegS, float homeSpeedElDegS);
+bool startHomeAz(float homeSpeedAzDegS);
+bool startHomeEl(float homeSpeedElDegS);
 bool startCalAz(float homeSpeedAzDegS);
 bool startCalEl(float homeSpeedElDegS);
 void abort();
@@ -54,6 +57,8 @@ float lastCalAzStepsPerDeg();
 float lastCalElStepsPerDeg();
 bool calAzComplete();
 bool calElComplete();
+bool azHomeComplete();
+void clearAzHomeComplete();
 void clearCalFlags();
 
 }  // namespace home

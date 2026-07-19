@@ -64,6 +64,8 @@ void moveToUser(float azDeg, float elDeg);
 
 // Continuous jog: dir bits match Hamlib ROT_MOVE_* style.
 void startJog(int dirBits, float speedScale01to1);
+// Jog at explicit deg/s without changing the stored MotionConfig vmax.
+void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec);
 void stopJog();
 
 // Relative test move (works before home). Respects soft e-stop only via caller.

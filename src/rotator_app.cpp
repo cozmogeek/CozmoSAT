@@ -281,13 +281,24 @@ static void controlTask(void* /*param*/) {
     limits::sampleEdges();
     home::tick();
 
+    if (home::azHomeComplete()) {
+      // The reed establishes the mechanical zero; save it immediately so a
+      // restart cannot restore the pre-home azimuth.
+      persistAzPosNow();
+      home::clearAzHomeComplete();
+    }
+
     if (home::calAzComplete()) {
+      const float steps_per_deg = home::lastCalAzStepsPerDeg();
       portENTER_CRITICAL(&g_cfg_mux);
-      g_cfg_az_steps_per_deg = home::lastCalAzStepsPerDeg();
+      // Both axes use the same motor, microstepping, and gear ratio.
+      g_cfg_az_steps_per_deg = steps_per_deg;
+      g_cfg_el_steps_per_deg = steps_per_deg;
       portEXIT_CRITICAL(&g_cfg_mux);
       home::clearCalFlags();
       pushMotionConfig();
       persistCfgToPrefs();
+      logbuf::printf("cal: applied %.3f steps/deg to az and el\n", static_cast<double>(steps_per_deg));
     }
     if (home::calElComplete()) {
       portENTER_CRITICAL(&g_cfg_mux);
@@ -305,12 +316,17 @@ static void controlTask(void* /*param*/) {
     }
 
     if (limits::elMaxActive()) {
-      // Never drive further up into the max switch.
-      if (steppers::elRunning()) {
-        const float el = steppers::userElDeg();
-        // If moving up (positive dir relative), stop.
+      const float el = steppers::userElDeg();
+      const home::Phase home_phase = home::phase();
+      const bool homing_down =
+          home::busy() && (home_phase == home::Phase::ElSeekMin || home_phase == home::Phase::CalElSeekMin);
+      const bool jogging_down =
+          (g_move_dir & (kMoveDown | kMoveDownLeft | kMoveDownRight)) != 0;
+      const bool targeting_down = g_has_target && g_target_el < el;
+      // The upper switch blocks upward motion, but must allow moving down away from it.
+      if (steppers::elRunning() && !homing_down && !jogging_down && !targeting_down) {
         steppers::forceStopOnElMax();
-        if (g_has_target && g_target_el > el) {
+        if (g_has_target) {
           g_has_target = false;
           g_stopped = true;
           logbuf::println("el max hit — stopped");
@@ -1085,6 +1101,52 @@ static void httpHandleClient(WiFiClient& client) {
   if (method == "POST" && path == "/api/stop") {
     cmdStopNoReply();
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/el/zero") {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+    float home_speed_el;
+    portENTER_CRITICAL(&g_cfg_mux);
+    home_speed_el = g_cfg_home_speed_el;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    g_has_target = false;
+    g_move_dir = 0;
+    if (!home::startHomeEl(home_speed_el)) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"busy\"}\n");
+      return;
+    }
+    logbuf::println("elevation zero: seeking min endstop");
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"homing_el\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/az/zero") {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+    float home_speed_az;
+    portENTER_CRITICAL(&g_cfg_mux);
+    home_speed_az = g_cfg_home_speed_az;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    g_has_target = false;
+    g_move_dir = 0;
+    if (!home::startHomeAz(home_speed_az)) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"busy\"}\n");
+      return;
+    }
+    logbuf::println("azimuth zero: seeking reed from saved position");
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"homing_az\":true}\n");
     return;
   }
 
