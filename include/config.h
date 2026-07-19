@@ -12,7 +12,7 @@
 
 // ArduinoOTA (PlatformIO wireless upload)
 #ifndef OTA_HOSTNAME
-#define OTA_HOSTNAME "pts-3050dz"
+#define OTA_HOSTNAME "cozmosat-rotator"
 #endif
 #ifndef OTA_PASSWORD
 #define OTA_PASSWORD ""
@@ -148,4 +148,4 @@ static constexpr float kRotctlHamlibElMaxDeg = 90.0f;
 static constexpr float kParkAzimuth = 0.0f;
 static constexpr float kParkElevation = 0.0f;
 
-static constexpr const char kRotctlGetInfoModel[] = "PTS-3050DZ ESP32 TMC2209";
+static constexpr const char kRotctlGetInfoModel[] = "CozmoSAT Rotator";

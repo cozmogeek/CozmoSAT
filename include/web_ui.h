@@ -24,7 +24,7 @@ static const char kIndexHtml[] = R"HTML(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Rotator Control</title>
+  <title>CozmoSAT Rotator</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
@@ -81,7 +81,7 @@ static const char kIndexHtml[] = R"HTML(
 <body>
   <div class="wrap">
     <div class="card hdr">
-      <h1>PTS-3050DZ Rotator</h1>
+      <h1>CozmoSAT Rotator</h1>
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
         <div class="pill" title="Azimuth reed switch"><span id="limReed" class="lim"></span><span class="muted">Reed</span></div>

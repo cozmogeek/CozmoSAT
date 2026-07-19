@@ -1,4 +1,4 @@
-# PTS-3050DZ Rotator (ESP32 + TMC2209)
+# CozmoSAT Rotator (ESP32 + TMC2209)
 
 ESP32 firmware: **WiFi TCP** speaking a **Hamlib rotctld-compatible** protocol on port **4533**, driving dual **TMC2209** steppers (step/dir + UART). A small **HTTP** UI and JSON APIs run on port **80**.
 
@@ -23,7 +23,7 @@ pio run -e esp32dev-ota -t upload
 
 OTA hostname and password are configured in `platformio.ini` (`OTA_HOSTNAME`,
 `OTA_PASSWORD`, `upload_port`, and `--auth`). The current hostname is
-`pts-3050dz.local`. The motors are stopped and disabled before an update starts.
+`cozmosat-rotator.local`. The motors are stopped and disabled before an update starts.
 
 The Configuration panel also supports browser uploads. Build the USB environment,
 then select `.pio/build/esp32dev/firmware.bin`, enter the same OTA password, and

@@ -1270,7 +1270,7 @@ void rotator_app_setup() {
   Serial.begin(115200);
   delay(200);
   logbuf::init();
-  logbuf::println("PTS-3050DZ TMC2209 rotator boot");
+  logbuf::println("CozmoSAT Rotator boot");
 
   limits::begin();
   home::begin();
