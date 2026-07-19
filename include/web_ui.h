@@ -201,6 +201,17 @@ static const char kIndexHtml[] = R"HTML(
         <button id="zeroAzBtn" class="btn">Home azimuth to 0° reed</button>
         <button id="zeroElBtn" class="btn">Home elevation to 0° endstop</button>
       </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">
+        <h2>Manual elevation calibration</h2>
+        <div class="muted">Home to 0°, use the selected 1°/5°/10° step size above to jog to the physical 90° position, then capture it. Calibration jogs may move above or below the old calculated 90°.</div>
+        <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button id="manualElCalStart" class="btn">1. Home elevation to 0°</button>
+          <button id="manualElCalDown" class="btn">El −</button>
+          <button id="manualElCalUp" class="btn">El +</button>
+          <button id="manualElCalCapture" class="btn primary">2. Set current position as 90°</button>
+          <span id="manualElCalStatus" class="muted"></span>
+        </div>
+      </div>
       <div style="margin-top:12px">
         <div class="muted" style="margin-bottom:6px">Direction test (~5° jogs)</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -276,6 +287,7 @@ drawRings();
 
 function setMotionDisabled(estop) {
   ["gotoBtn","parkBtn","upBtn","downBtn","leftBtn","rightBtn","homeBtn","calAzBtn","zeroAzBtn","zeroElBtn",
+   "manualElCalStart","manualElCalDown","manualElCalUp","manualElCalCapture",
    "testAzMinus","testAzPlus","testElMinus","testElPlus"].forEach(id => {
     const el = $(id); if (el) el.disabled = !!estop;
   });
@@ -418,6 +430,40 @@ $("zeroAzBtn").onclick = () => {
 $("zeroElBtn").onclick = () => {
   if (confirm("Move elevation down to its minimum endstop and set that position to 0°?")) {
     post("/api/el/zero");
+  }
+};
+async function manualElCalRequest(path, body, successText) {
+  const status = $("manualElCalStatus");
+  try {
+    const r = await post(path, body);
+    const s = await r.json();
+    if (!r.ok || !s.ok) {
+      status.textContent = "Error: " + (s.error || r.status);
+      return null;
+    }
+    status.textContent = successText;
+    return s;
+  } catch (e) {
+    status.textContent = "Request failed";
+    return null;
+  }
+}
+$("manualElCalStart").onclick = () => {
+  if (confirm("Home elevation to the 0° endstop and begin manual calibration?")) {
+    manualElCalRequest("/api/cal/el/manual/start", null, "Homing to 0° — wait for home:done");
+  }
+};
+$("manualElCalDown").onclick = () =>
+  manualElCalRequest("/api/cal/el/manual/jog", {dir:-1, step:stepSize()}, "Jogged down");
+$("manualElCalUp").onclick = () =>
+  manualElCalRequest("/api/cal/el/manual/jog", {dir:1, step:stepSize()}, "Jogged up");
+$("manualElCalCapture").onclick = async () => {
+  if (!confirm("Use the current physical elevation as exactly 90° and save the calibration?")) return;
+  const s = await manualElCalRequest("/api/cal/el/manual/capture90", null, "Calculating...");
+  if (s) {
+    $("manualElCalStatus").textContent =
+      "Saved " + Number(s.steps_per_deg).toFixed(3) + " steps/deg (" + s.steps + " steps)";
+    $("cfgElSpd").value = Number(s.steps_per_deg).toFixed(5);
   }
 };
 $("testAzMinus").onclick = () => post("/api/test/jog", {axis:"az", dir:-1});

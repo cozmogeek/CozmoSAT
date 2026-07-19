@@ -41,6 +41,8 @@ static volatile bool g_estop = false;
 static int g_move_dir = 0;
 static int g_move_speed = 50;
 static int g_last_move_speed = 50;
+static bool g_manual_el_cal_active = false;
+static int g_manual_el_jog_dir = 0;
 
 static portMUX_TYPE g_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static float g_cfg_az_steps_per_deg = kAzStepsPerDegDefault;
@@ -323,8 +325,9 @@ static void controlTask(void* /*param*/) {
       const bool jogging_down =
           (g_move_dir & (kMoveDown | kMoveDownLeft | kMoveDownRight)) != 0;
       const bool targeting_down = g_has_target && g_target_el < el;
+      const bool manual_cal_down = g_manual_el_cal_active && g_manual_el_jog_dir < 0;
       // The upper switch blocks upward motion, but must allow moving down away from it.
-      if (steppers::elRunning() && !homing_down && !jogging_down && !targeting_down) {
+      if (steppers::elRunning() && !homing_down && !jogging_down && !targeting_down && !manual_cal_down) {
         steppers::forceStopOnElMax();
         if (g_has_target) {
           g_has_target = false;
@@ -334,11 +337,19 @@ static void controlTask(void* /*param*/) {
       }
     }
 
-    if (limits::elMinActive() && steppers::userElDeg() < -0.5f) {
-      steppers::setElSteps(0);
+    if (limits::elMinActive()) {
+      if (g_manual_el_cal_active && g_manual_el_jog_dir < 0 && steppers::elRunning()) {
+        steppers::stop();
+        steppers::setElSteps(0);
+        g_manual_el_jog_dir = 0;
+        logbuf::println("manual el cal: min endstop reached; reset to 0 deg");
+      } else if (steppers::userElDeg() < -0.5f) {
+        steppers::setElSteps(0);
+      }
     }
 
     steppers::pollStall();
+    if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) g_manual_el_jog_dir = 0;
     if (steppers::stalled()) {
       g_has_target = false;
       g_move_dir = 0;
@@ -1124,6 +1135,111 @@ static void httpHandleClient(WiFiClient& client) {
     logbuf::println("elevation zero: seeking min endstop");
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
                     "{\"ok\":true,\"homing_el\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/cal/el/manual/start") {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+    float home_speed_el;
+    portENTER_CRITICAL(&g_cfg_mux);
+    home_speed_el = g_cfg_home_speed_el;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    g_has_target = false;
+    g_move_dir = 0;
+    g_manual_el_jog_dir = 0;
+    if (!home::startHomeEl(home_speed_el)) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"busy\"}\n");
+      return;
+    }
+    g_manual_el_cal_active = true;
+    logbuf::println("manual el cal: homing to 0 deg; then jog to physical 90 deg");
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"manual_el_cal\":true,\"phase\":\"homing_zero\"}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/cal/el/manual/jog") {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+    if (!g_manual_el_cal_active || home::busy() || home::phase() != home::Phase::Done) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"home_zero_first\"}\n");
+      return;
+    }
+    if (steppers::isRunning()) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"motion_busy\"}\n");
+      return;
+    }
+    String body = httpReadBody(client, contentLength);
+    float dirf = 0.0f, step = 1.0f;
+    (void)parseJsonNumber(body, "\"dir\"", dirf);
+    (void)parseJsonNumber(body, "\"step\"", step);
+    if (!(dirf > 0.0f || dirf < 0.0f)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_dir\"}\n");
+      return;
+    }
+    if (step != 1.0f && step != 5.0f && step != 10.0f) step = 1.0f;
+    const int dir = dirf > 0.0f ? 1 : -1;
+    if ((dir > 0 && limits::elMaxActive()) || (dir < 0 && limits::elMinActive())) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"endstop_active\"}\n");
+      return;
+    }
+    g_has_target = false;
+    g_move_dir = 0;
+    g_manual_el_jog_dir = dir;
+    steppers::setDriversEnabled(true);
+    steppers::clearStall();
+    // Bypass the 0..90 software clamp. Jog distance uses the old estimate;
+    // capture uses the raw accumulated step count from the zero endstop.
+    steppers::testJogRelative(false, dir, step);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/cal/el/manual/capture90") {
+    if (!g_manual_el_cal_active || home::phase() != home::Phase::Done) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"manual_cal_not_started\"}\n");
+      return;
+    }
+    if (steppers::isRunning()) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"motion_busy\"}\n");
+      return;
+    }
+    const int32_t raw_steps = steppers::elSteps();
+    const int32_t steps = raw_steps < 0 ? -raw_steps : raw_steps;
+    if (steps < 100) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"too_few_steps\"}\n");
+      return;
+    }
+    const float steps_per_deg = static_cast<float>(steps) / 90.0f;
+    portENTER_CRITICAL(&g_cfg_mux);
+    g_cfg_el_steps_per_deg = steps_per_deg;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    pushMotionConfig();
+    steppers::setElSteps(steps);
+    persistCfgToPrefs();
+    g_manual_el_cal_active = false;
+    g_manual_el_jog_dir = 0;
+    logbuf::printf("manual el cal complete: steps=%ld steps/deg=%.3f\n", static_cast<long>(steps),
+                   static_cast<double>(steps_per_deg));
+    char out[180];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"steps\":%ld,\"steps_per_deg\":%.5f}\n",
+             static_cast<long>(steps), static_cast<double>(steps_per_deg));
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", out);
     return;
   }
 
