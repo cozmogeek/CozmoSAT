@@ -225,6 +225,7 @@ static void engageEstop() {
 
 static void controlTask(void* /*param*/) {
   for (;;) {
+    // Sample switches once per tick; home::tick() must not re-sample (would clear edges).
     limits::sampleEdges();
     home::tick();
 
@@ -712,6 +713,8 @@ static void fillStatusJson(char* buf, size_t cap) {
   irun = g_cfg_irun_ma;
   ihold = g_cfg_ihold_ma;
   portEXIT_CRITICAL(&g_cfg_mux);
+  const steppers::DriverCommunication az_comm = steppers::azCommunication();
+  const steppers::DriverCommunication el_comm = steppers::elCommunication();
 
   snprintf(
       buf, cap,
@@ -724,7 +727,9 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
       "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,"
       "\"az_dir_invert\":%s,\"el_dir_invert\":%s,\"sg_th_az\":%d,\"sg_th_el\":%d,"
-      "\"irun_ma\":%u,\"ihold_ma\":%u,\"az_steps\":%ld,\"el_steps\":%ld}\n",
+      "\"irun_ma\":%u,\"ihold_ma\":%u,\"az_steps\":%ld,\"el_steps\":%ld,"
+      "\"tmc_az_ok\":%s,\"tmc_az_status\":\"%s\",\"tmc_az_code\":%u,\"tmc_az_version\":%u,\"tmc_az_ifcnt\":%u,"
+      "\"tmc_el_ok\":%s,\"tmc_el_status\":\"%s\",\"tmc_el_code\":%u,\"tmc_el_version\":%u,\"tmc_el_ifcnt\":%u}\n",
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
       static_cast<double>(g_target_az), static_cast<double>(g_target_el), g_has_target ? "true" : "false",
       g_stopped ? "true" : "false", g_estop ? "true" : "false", home::isHomed() ? "true" : "false",
@@ -738,7 +743,12 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(accel_el), static_cast<double>(home_az), static_cast<double>(home_el),
       az_inv ? "true" : "false", el_inv ? "true" : "false", sg_az, sg_el, static_cast<unsigned>(irun),
       static_cast<unsigned>(ihold), static_cast<long>(steppers::azSteps()),
-      static_cast<long>(steppers::elSteps()));
+      static_cast<long>(steppers::elSteps()), az_comm.ok ? "true" : "false",
+      steppers::communicationText(az_comm.test_code), static_cast<unsigned>(az_comm.test_code),
+      static_cast<unsigned>(az_comm.version), static_cast<unsigned>(az_comm.ifcnt),
+      el_comm.ok ? "true" : "false", steppers::communicationText(el_comm.test_code),
+      static_cast<unsigned>(el_comm.test_code), static_cast<unsigned>(el_comm.version),
+      static_cast<unsigned>(el_comm.ifcnt));
 }
 
 static void httpHandleClient(WiFiClient& client) {
@@ -776,14 +786,14 @@ static void httpHandleClient(WiFiClient& client) {
   }
 
   if (method == "GET" && path == "/api/status") {
-    char buf[1200];
+    char buf[1500];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
 
   if (method == "GET" && path == "/api/config") {
-    char buf[900];
+    char buf[1500];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
@@ -931,6 +941,29 @@ static void httpHandleClient(WiFiClient& client) {
   if (method == "POST" && path == "/api/stop") {
     cmdStopNoReply();
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/drivers/test") {
+    // Register-only test: no step pulses and no motor movement.
+    if (steppers::isRunning() || home::busy()) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"stop_motion_first\"}\n");
+      return;
+    }
+    steppers::testDriverCommunication();
+    const steppers::DriverCommunication az = steppers::azCommunication();
+    const steppers::DriverCommunication el = steppers::elCommunication();
+    char buf[360];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":%s,\"az\":{\"ok\":%s,\"status\":\"%s\",\"code\":%u,\"version\":%u,\"ifcnt\":%u},"
+             "\"el\":{\"ok\":%s,\"status\":\"%s\",\"code\":%u,\"version\":%u,\"ifcnt\":%u}}\n",
+             (az.ok && el.ok) ? "true" : "false", az.ok ? "true" : "false",
+             steppers::communicationText(az.test_code), static_cast<unsigned>(az.test_code),
+             static_cast<unsigned>(az.version), static_cast<unsigned>(az.ifcnt), el.ok ? "true" : "false",
+             steppers::communicationText(el.test_code), static_cast<unsigned>(el.test_code),
+             static_cast<unsigned>(el.version), static_cast<unsigned>(el.ifcnt));
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
 

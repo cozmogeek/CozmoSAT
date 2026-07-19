@@ -76,10 +76,12 @@ static constexpr uint16_t kTmcMicrosteps = 4;  // 1/4
 // Active-low enable on typical TMC2209 breakouts.
 static constexpr bool kStepperEnActiveLow = true;
 
-// Limit / reed: true = active when pin reads LOW (common NC-to-GND wiring).
+// Limit / reed sense with INPUT_PULLUP and switch-to-GND:
+// - Reed is NO: closes to GND when magnet present → active LOW.
+// - El limits are NC: open at the stop → pin pulled HIGH when tripped → active HIGH.
 static constexpr bool kReedActiveLow = true;
-static constexpr bool kElMinActiveLow = true;
-static constexpr bool kElMaxActiveLow = true;
+static constexpr bool kElMinActiveLow = false;
+static constexpr bool kElMaxActiveLow = false;
 
 // User azimuth: signed degrees, 0 = north, ±270 travel window (540° total).
 static constexpr float kAzUserMinDeg = -270.0f;
@@ -104,13 +106,25 @@ static constexpr uint32_t kControlPeriodMs = 20;
 static constexpr float kAngleEpsilonDeg = 0.25f;
 static constexpr uint32_t kAzPosSavePeriodMs = 10000;
 
+// Homing/cal timeouts. Az may need a full 540° unwind at slow home speed.
+static constexpr uint32_t kHomeTimeoutAzMs = 900000;   // 15 min
+static constexpr uint32_t kHomeTimeoutElMs = 180000;   // 3 min
+static constexpr uint32_t kCalAzLeaveTimeoutMs = 120000;
+
 static constexpr bool kHomeOnBootDefault = false;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;
 
-// StallGuard threshold 0 = disabled. Higher = more sensitive on TMC2209 (typical 0–255).
+// StallGuard threshold 0 = disabled. On TMC2209, higher SGTHRS = more sensitive (0–255).
+// Start low (~10–40) and increase until real stalls trip; then back off slightly.
 static constexpr int kStallGuardThAzDefault = 0;
 static constexpr int kStallGuardThElDefault = 0;
+// DIAG pins are optional. ESP32 GPIO34/35 float if unwired and would false-trigger.
+static constexpr bool kStallUseDiagPins = true;
+// Ignore StallGuard until motion has been running this long (SG invalid during accel start).
+static constexpr uint32_t kStallArmDelayMs = 400;
+// Require this many consecutive stall samples before latching (20 ms control loop → ~100 ms).
+static constexpr uint8_t kStallConfirmSamples = 5;
 
 // Hamlib NET rotctl
 static constexpr int kHamlibDumpStateModel = 2;

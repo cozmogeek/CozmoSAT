@@ -67,7 +67,24 @@ float g_cal_az_spd_result = 0.0f;
 float g_cal_el_spd_result = 0.0f;
 bool g_cal_az_done = false;
 bool g_cal_el_done = false;
+// Az cal: measure rising→rising while rotating right (equivalent edges = true 360°).
+bool g_cal_az_marked = false;   // saw first CW reed rising
+bool g_cal_az_cleared = false;  // reed has been inactive since last mark/enter
 uint32_t g_phase_started_ms = 0;
+
+static void driveAzRightCal() {
+  steppers::MotionConfig cfg = steppers::config();
+  cfg.vmax_az_deg_s = g_cal_az_spd;
+  steppers::applyConfig(cfg);
+  steppers::startJog(1 << 4 /*RIGHT*/, 1.0f);
+}
+
+static void driveAzLeftCal() {
+  steppers::MotionConfig cfg = steppers::config();
+  cfg.vmax_az_deg_s = g_cal_az_spd;
+  steppers::applyConfig(cfg);
+  steppers::startJog(1 << 3 /*LEFT*/, 1.0f);
+}
 
 static void setErr(const char* msg) {
   strncpy(g_err, msg, sizeof(g_err) - 1);
@@ -109,7 +126,7 @@ void begin() {
 }
 
 void tick() {
-  limits::sampleEdges();
+  // Caller must sample limits once before tick (do not re-sample here — clears edges).
   if (g_phase == Phase::Idle || g_phase == Phase::Done || g_phase == Phase::Error) return;
 
   if (limits::elMaxActive() &&
@@ -124,7 +141,7 @@ void tick() {
   switch (g_phase) {
     case Phase::AzSeekReed:
     case Phase::AzUnwind: {
-      if (timedOut(180000)) {
+      if (timedOut(kHomeTimeoutAzMs)) {
         setErr("az_home_timeout");
         return;
       }
@@ -139,7 +156,7 @@ void tick() {
       break;
     }
     case Phase::ElSeekMin: {
-      if (timedOut(120000)) {
+      if (timedOut(kHomeTimeoutElMs)) {
         setErr("el_home_timeout");
         return;
       }
@@ -158,70 +175,80 @@ void tick() {
       break;
     }
     case Phase::CalAzSeekFirst: {
-      if (timedOut(180000)) {
+      // Approach reed from the left so we know where we are, then leave to the right.
+      if (timedOut(kHomeTimeoutAzMs)) {
         setErr("cal_az_timeout");
         return;
       }
-      if (limits::reedRising() || limits::reedActive()) {
+      if (limits::reedActive()) {
         steppers::stop();
-        steppers::setAzSteps(0);
+        g_cal_az_marked = false;
+        g_cal_az_cleared = false;
         enter(Phase::CalAzLeave);
-        // Move right off the reed.
-        steppers::MotionConfig cfg = steppers::config();
-        cfg.vmax_az_deg_s = g_cal_az_spd;
-        steppers::applyConfig(cfg);
-        steppers::startJog(1 << 4 /*RIGHT*/, 1.0f);
+        driveAzRightCal();
       } else if (!steppers::azRunning()) {
-        steppers::MotionConfig cfg = steppers::config();
-        cfg.vmax_az_deg_s = g_cal_az_spd;
-        steppers::applyConfig(cfg);
-        steppers::startJog(1 << 3 /*LEFT*/, 1.0f);
+        driveAzLeftCal();
       }
       break;
     }
     case Phase::CalAzLeave: {
-      if (timedOut(60000)) {
+      // Clear the reed zone while rotating right before arming the next rising edge.
+      if (timedOut(kCalAzLeaveTimeoutMs)) {
         setErr("cal_az_leave_timeout");
         return;
       }
-      if (limits::reedFalling() || !limits::reedActive()) {
-        steppers::stop();
-        g_cal_az_start = steppers::azSteps();
+      if (!limits::reedActive()) {
+        g_cal_az_cleared = true;
         enter(Phase::CalAzSeekSecond);
-        steppers::MotionConfig cfg = steppers::config();
-        cfg.vmax_az_deg_s = g_cal_az_spd;
-        steppers::applyConfig(cfg);
-        steppers::startJog(1 << 4 /*RIGHT*/, 1.0f);
+        driveAzRightCal();
       } else if (!steppers::azRunning()) {
-        steppers::startJog(1 << 4, 1.0f);
+        driveAzRightCal();
       }
       break;
     }
     case Phase::CalAzSeekSecond: {
-      if (timedOut(180000)) {
+      // While rotating right: first reed hit marks start; after clearing, second hit = 360°.
+      if (timedOut(kHomeTimeoutAzMs)) {
         setErr("cal_az_second_timeout");
         return;
       }
-      if (limits::reedRising()) {
-        steppers::stop();
-        const int32_t steps = steppers::azSteps() - g_cal_az_start;
-        const int32_t absSteps = steps < 0 ? -steps : steps;
-        if (absSteps < 100) {
-          setErr("cal_az_too_few_steps");
-          return;
+      if (!limits::reedActive()) {
+        g_cal_az_cleared = true;
+      }
+
+      if (g_cal_az_cleared && limits::reedActive()) {
+        if (!g_cal_az_marked) {
+          // First CW rising edge — start of the 360° measure.
+          steppers::setAzSteps(0);
+          g_cal_az_start = 0;
+          g_cal_az_marked = true;
+          g_cal_az_cleared = false;
+          enter(Phase::CalAzLeave);
+          driveAzRightCal();
+          logbuf::println("cal az: first reed (CW) marked");
+        } else {
+          // Second CW rising edge — one full revolution.
+          steppers::stop();
+          const int32_t steps = steppers::azSteps() - g_cal_az_start;
+          const int32_t absSteps = steps < 0 ? -steps : steps;
+          if (absSteps < 100) {
+            setErr("cal_az_too_few_steps");
+            return;
+          }
+          g_cal_az_spd_result = static_cast<float>(absSteps) / 360.0f;
+          g_cal_az_done = true;
+          steppers::setAzSteps(0);
+          enter(Phase::Done);
+          logbuf::printf("cal az: steps=%ld steps/deg=%.3f\n", static_cast<long>(absSteps),
+                         static_cast<double>(g_cal_az_spd_result));
         }
-        g_cal_az_spd_result = static_cast<float>(absSteps) / 360.0f;
-        g_cal_az_done = true;
-        steppers::setAzSteps(0);
-        enter(Phase::Done);
-        logbuf::printf("cal az: steps/deg=%.3f\n", static_cast<double>(g_cal_az_spd_result));
       } else if (!steppers::azRunning()) {
-        steppers::startJog(1 << 4, 1.0f);
+        driveAzRightCal();
       }
       break;
     }
     case Phase::CalElSeekMin: {
-      if (timedOut(120000)) {
+      if (timedOut(kHomeTimeoutElMs)) {
         setErr("cal_el_min_timeout");
         return;
       }
@@ -239,7 +266,7 @@ void tick() {
       break;
     }
     case Phase::CalElToMax: {
-      if (timedOut(120000)) {
+      if (timedOut(kHomeTimeoutElMs)) {
         setErr("cal_el_max_timeout");
         return;
       }
@@ -324,11 +351,15 @@ bool startCalAz(float homeSpeedAzDegS) {
   if (busy()) return false;
   g_err[0] = 0;
   g_cal_az_done = false;
+  g_cal_az_marked = false;
+  g_cal_az_cleared = false;
+  g_cal_az_start = 0;
   g_cal_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   steppers::clearStall();
   steppers::stop();
   steppers::setDriversEnabled(true);
   enter(Phase::CalAzSeekFirst);
+  driveAzLeftCal();
   return true;
 }
 

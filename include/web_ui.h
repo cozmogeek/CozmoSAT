@@ -43,6 +43,8 @@ static const char kIndexHtml[] = R"HTML(
     .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
     .dot.ok { background:var(--ok); }
     .dot.bad { background:var(--danger); }
+    .lim { width:10px; height:10px; border-radius:50%; background:#4a5568; border:1px solid #2a3548; flex-shrink:0; }
+    .lim.on { background:var(--danger); border-color:#ff8094; box-shadow:0 0 6px rgba(255,77,109,.55); }
     .btn { background:#1a2740; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:8px 12px; cursor:pointer; }
     .btn:hover { border-color:var(--accent); }
     .btn.primary { background:#15355f; border-color:#2b6cb0; }
@@ -82,6 +84,9 @@ static const char kIndexHtml[] = R"HTML(
       <h1>PTS-3050DZ Rotator</h1>
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
+        <div class="pill" title="Azimuth reed switch"><span id="limReed" class="lim"></span><span class="muted">Reed</span></div>
+        <div class="pill" title="Elevation min (0°) endstop"><span id="limElMin" class="lim"></span><span class="muted">El min</span></div>
+        <div class="pill" title="Elevation max (90°) endstop"><span id="limElMax" class="lim"></span><span class="muted">El max</span></div>
         <div class="pill"><span class="muted">E-Stop</span>&nbsp;<strong id="estopState">UNKNOWN</strong></div>
         <button id="estopBtn" class="estop" title="Engage E-Stop">STOP</button>
         <button id="estopRelease" class="btn">Release</button>
@@ -160,6 +165,11 @@ static const char kIndexHtml[] = R"HTML(
 
     <div class="card" id="cfgPanel">
       <h2>Configuration</h2>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div class="pill">AZ driver: <strong id="tmcAzState">not tested</strong></div>
+        <div class="pill">EL driver: <strong id="tmcElState">not tested</strong></div>
+        <button id="testDriversBtn" class="btn">Test driver communication</button>
+      </div>
       <div class="grid2">
         <div><div class="muted">Max speed az (deg/s)</div><input id="cfgVmaxAz" type="number" step="0.1" /></div>
         <div><div class="muted">Max speed el (deg/s)</div><input id="cfgVmaxEl" type="number" step="0.1" /></div>
@@ -298,6 +308,14 @@ function fillCfg(s) {
   if ($("cfgElInv")) $("cfgElInv").checked = !!s.el_dir_invert;
 }
 
+function showDriverState(id, ok, status, version, ifcnt) {
+  const el = $(id);
+  if (!el) return;
+  const detail = "v0x" + Number(version || 0).toString(16).padStart(2, "0") + ", IFCNT " + (ifcnt ?? 0);
+  el.textContent = (ok ? "OK" : (status || "failed")) + " (" + detail + ")";
+  el.style.color = ok ? "var(--ok)" : "var(--danger)";
+}
+
 async function pollStatus() {
   try {
     const r = await fetch("/api/status");
@@ -308,7 +326,12 @@ async function pollStatus() {
     $("elVal").textContent = (s.el ?? 0).toFixed(2);
     $("estopState").textContent = s.estop ? "ENGAGED" : "OFF";
     setMotionDisabled(!!s.estop);
+    $("limReed").className = "lim" + (s.reed ? " on" : "");
+    $("limElMin").className = "lim" + (s.el_min ? " on" : "");
+    $("limElMax").className = "lim" + (s.el_max ? " on" : "");
     $("homeInfo").textContent = s.homed ? "homed" : ("home:" + (s.home_phase || "?"));
+    showDriverState("tmcAzState", s.tmc_az_ok, s.tmc_az_status, s.tmc_az_version, s.tmc_az_ifcnt);
+    showDriverState("tmcElState", s.tmc_el_ok, s.tmc_el_status, s.tmc_el_version, s.tmc_el_ifcnt);
     const [x,y] = skyAzToXY(s.az||0, s.el||0);
     $("skyBeam").setAttribute("x2", x); $("skyBeam").setAttribute("y2", y);
     $("skyPos").setAttribute("cx", x); $("skyPos").setAttribute("cy", y);
@@ -368,6 +391,16 @@ $("testAzMinus").onclick = () => post("/api/test/jog", {axis:"az", dir:-1});
 $("testAzPlus").onclick = () => post("/api/test/jog", {axis:"az", dir:1});
 $("testElMinus").onclick = () => post("/api/test/jog", {axis:"el", dir:-1});
 $("testElPlus").onclick = () => post("/api/test/jog", {axis:"el", dir:1});
+$("testDriversBtn").onclick = async () => {
+  const r = await post("/api/drivers/test");
+  const s = await r.json();
+  if (!s.az || !s.el) {
+    alert(s.error || "Driver test failed");
+    return;
+  }
+  showDriverState("tmcAzState", s.az.ok, s.az.status, s.az.version, s.az.ifcnt);
+  showDriverState("tmcElState", s.el.ok, s.el.status, s.el.version, s.el.ifcnt);
+};
 
 $("cfgToggleBtn").onclick = () => {
   const p = $("cfgPanel");

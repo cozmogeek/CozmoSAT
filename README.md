@@ -33,6 +33,8 @@ Configured in `platformio.ini` / `config.h`:
 
 Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2). Microstepping starts at **1/4**.
 
+**Limit wiring** (GPIO ↔ switch ↔ GND, internal pull-ups): az reed is **NO** (active low); el min/max are **NC** (active high when the stop opens the switch).
+
 ## Position model
 
 - **Azimuth:** signed **−270°…+270°**, **0° = north** (center of 540° travel).
@@ -67,6 +69,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/home` | Reed + el-min home |
 | POST | `/api/cal/az` `/api/cal/el` | Steps/degree calibration |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |
+| POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
 | POST | `/api/estop/on` `/api/estop/off` | Soft e-stop (disables drivers) |
 
 ## NVS (`rotcfg`)

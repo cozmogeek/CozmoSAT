@@ -20,9 +20,23 @@ struct MotionConfig {
   uint16_t ihold_ma = 400;
 };
 
+struct DriverCommunication {
+  bool ok = false;
+  uint8_t test_code = 0xFF;  // 0=ok, 1=bad_reply, 2=no_reply, 0xFF=not_tested
+  uint8_t version = 0;
+  uint8_t ifcnt = 0;
+};
+
 bool begin();
 void applyConfig(const MotionConfig& cfg);
 const MotionConfig& config();
+
+// Non-moving UART check (STEP/DIR motion does not require UART).
+// test_code: 0=ok, 1=bad_reply, 2=no_reply/no UART answer.
+void testDriverCommunication();
+DriverCommunication azCommunication();
+DriverCommunication elCommunication();
+const char* communicationText(uint8_t testCode);
 
 void setDriversEnabled(bool enabled);
 bool driversEnabled();

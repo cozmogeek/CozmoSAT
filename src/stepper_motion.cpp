@@ -24,6 +24,12 @@ bool g_drivers_enabled = false;
 bool g_az_stalled = false;
 bool g_el_stalled = false;
 bool g_stall_latched = false;
+uint32_t g_az_run_since_ms = 0;
+uint32_t g_el_run_since_ms = 0;
+uint8_t g_az_stall_hits = 0;
+uint8_t g_el_stall_hits = 0;
+DriverCommunication g_az_comm;
+DriverCommunication g_el_comm;
 
 static int32_t degToAzSteps(float mechDeg) {
   return static_cast<int32_t>(llroundf(mechDeg * g_cfg.az_steps_per_deg));
@@ -91,6 +97,43 @@ static void applySpeedAccel() {
   }
 }
 
+static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, uint8_t addr) {
+  DriverCommunication result;
+  // Prefer IOIN.version — TMCStepper::test_connection() maps UART silence to
+  // "no_power", which is misleading when STEP/DIR still works.
+  result.version = drv.version();
+  result.ifcnt = drv.IFCNT();
+
+  if (result.version == 0x21) {
+    // Confirm the interface counter moves after a register write.
+    const uint8_t before = result.ifcnt;
+    drv.toff(4);
+    delay(2);
+    result.ifcnt = drv.IFCNT();
+    result.version = drv.version();
+    if (result.version == 0x21 && result.ifcnt != before) {
+      result.test_code = 0;
+      result.ok = true;
+    } else if (result.version == 0x21) {
+      // Some clones answer IOIN but IFCNT is sticky; still treat as linked.
+      result.test_code = 0;
+      result.ok = true;
+      logbuf::printf("tmc %s: version ok but IFCNT did not change (addr=%u)\n", name,
+                     static_cast<unsigned>(addr));
+    } else {
+      result.test_code = 1;
+      result.ok = false;
+    }
+  } else if (result.version == 0x00 && result.ifcnt == 0) {
+    result.test_code = 2;  // no UART reply (wiring, baud, or VM for UART)
+    result.ok = false;
+  } else {
+    result.test_code = 1;  // unexpected reply
+    result.ok = false;
+  }
+  return result;
+}
+
 }  // namespace
 
 bool begin() {
@@ -117,8 +160,13 @@ bool begin() {
   g_cfg.irun_ma = kTmcRunCurrentMaDefault;
   g_cfg.ihold_ma = kTmcHoldCurrentMaDefault;
 
+  // Enable drivers before UART test — some modules won't answer with ENN high.
+  writeEnablePin(true);
+  delay(20);
+
   applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
   applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
+  testDriverCommunication();
 
   g_engine.init();
   g_az = g_engine.stepperConnectToPin(kAzStepPin);
@@ -134,7 +182,6 @@ bool begin() {
   g_el->setAutoEnable(false);
   applySpeedAccel();
 
-  writeEnablePin(true);
   logbuf::printf("steppers: ready µstep=%u az_spd=%.2f el_spd=%.2f\n",
                  static_cast<unsigned>(kTmcMicrosteps), static_cast<double>(g_cfg.az_steps_per_deg),
                  static_cast<double>(g_cfg.el_steps_per_deg));
@@ -153,6 +200,39 @@ void applyConfig(const MotionConfig& cfg) {
 }
 
 const MotionConfig& config() { return g_cfg; }
+
+const char* communicationText(uint8_t testCode) {
+  switch (testCode) {
+    case 0:
+      return "ok";
+    case 1:
+      return "bad_reply";
+    case 2:
+      return "no_reply";
+    default:
+      return "not_tested";
+  }
+}
+
+void testDriverCommunication() {
+  // Register-only; does not step. STEP/DIR motion can work even when this fails.
+  g_az_comm = testOneDriver(g_tmc_az, "az", kTmcAzAddress);
+  g_el_comm = testOneDriver(g_tmc_el, "el", kTmcElAddress);
+  logbuf::printf("tmc uart: az=%s version=0x%02X ifcnt=%u addr=%u\n",
+                 communicationText(g_az_comm.test_code), static_cast<unsigned>(g_az_comm.version),
+                 static_cast<unsigned>(g_az_comm.ifcnt), static_cast<unsigned>(kTmcAzAddress));
+  logbuf::printf("tmc uart: el=%s version=0x%02X ifcnt=%u addr=%u\n",
+                 communicationText(g_el_comm.test_code), static_cast<unsigned>(g_el_comm.version),
+                 static_cast<unsigned>(g_el_comm.ifcnt), static_cast<unsigned>(kTmcElAddress));
+  if (!g_az_comm.ok || !g_el_comm.ok) {
+    logbuf::println(
+        "tmc uart FAILED (STEP/DIR can still move). Check: ESP TX-[1k]-PDN, ESP RX--PDN, "
+        "common GND, VM on, MS1/MS2 addresses (az=0 el=1)");
+  }
+}
+
+DriverCommunication azCommunication() { return g_az_comm; }
+DriverCommunication elCommunication() { return g_el_comm; }
 
 void setDriversEnabled(bool enabled) {
   if (!enabled) stop();
@@ -242,29 +322,66 @@ void testJogRelative(bool axisAz, int dirSign, float deg) {
 }
 
 bool pollStall() {
+  const uint32_t now = millis();
+
+  if (!azRunning()) {
+    g_az_run_since_ms = 0;
+    g_az_stall_hits = 0;
+  } else if (g_az_run_since_ms == 0) {
+    g_az_run_since_ms = now;
+  }
+
+  if (!elRunning()) {
+    g_el_run_since_ms = 0;
+    g_el_stall_hits = 0;
+  } else if (g_el_run_since_ms == 0) {
+    g_el_run_since_ms = now;
+  }
+
   if (!isRunning()) return g_stall_latched;
 
-  if (g_cfg.sg_th_az > 0 && azRunning()) {
-    const bool diag = digitalRead(kAzDiagPin) == HIGH;
-    const uint16_t sg = g_tmc_az.SG_RESULT();
-    // DIAG asserts on stall when SGTHRS configured; also treat very low SG while moving.
-    if (diag || sg < 20) {
+  auto axisStalling = [&](TMC2209Stepper& tmc, int sg_th, int diagPin, uint8_t& hits) -> bool {
+    if (sg_th <= 0) {
+      hits = 0;
+      return false;
+    }
+    // TMC2209: stall when SG_RESULT < SGTHRS*2 (datasheet).
+    const uint16_t sg = tmc.SG_RESULT();
+    const uint16_t thresh = static_cast<uint16_t>(sg_th) * 2u;
+    bool stall = (sg < thresh);
+    if (kStallUseDiagPins) {
+      stall = stall || (digitalRead(diagPin) == HIGH);
+    }
+    if (stall) {
+      if (hits < 255) hits++;
+    } else {
+      hits = 0;
+    }
+    return hits >= kStallConfirmSamples;
+  };
+
+  if (g_cfg.sg_th_az > 0 && azRunning() && (now - g_az_run_since_ms) >= kStallArmDelayMs) {
+    if (axisStalling(g_tmc_az, g_cfg.sg_th_az, kAzDiagPin, g_az_stall_hits)) {
       g_az_stalled = true;
       g_stall_latched = true;
       if (g_az) g_az->forceStopAndNewPosition(g_az->getCurrentPosition());
-      logbuf::printf("stall: az diag=%d sg=%u\n", diag ? 1 : 0, static_cast<unsigned>(sg));
+      logbuf::printf("stall: az sg=%u th=%d (need sg<%u)\n", static_cast<unsigned>(g_tmc_az.SG_RESULT()),
+                     g_cfg.sg_th_az, static_cast<unsigned>(g_cfg.sg_th_az * 2));
+      g_az_stall_hits = 0;
     }
   }
-  if (g_cfg.sg_th_el > 0 && elRunning()) {
-    const bool diag = digitalRead(kElDiagPin) == HIGH;
-    const uint16_t sg = g_tmc_el.SG_RESULT();
-    if (diag || sg < 20) {
+
+  if (g_cfg.sg_th_el > 0 && elRunning() && (now - g_el_run_since_ms) >= kStallArmDelayMs) {
+    if (axisStalling(g_tmc_el, g_cfg.sg_th_el, kElDiagPin, g_el_stall_hits)) {
       g_el_stalled = true;
       g_stall_latched = true;
       if (g_el) g_el->forceStopAndNewPosition(g_el->getCurrentPosition());
-      logbuf::printf("stall: el diag=%d sg=%u\n", diag ? 1 : 0, static_cast<unsigned>(sg));
+      logbuf::printf("stall: el sg=%u th=%d (need sg<%u)\n", static_cast<unsigned>(g_tmc_el.SG_RESULT()),
+                     g_cfg.sg_th_el, static_cast<unsigned>(g_cfg.sg_th_el * 2));
+      g_el_stall_hits = 0;
     }
   }
+
   return g_stall_latched;
 }
 
@@ -272,6 +389,8 @@ void clearStall() {
   g_az_stalled = false;
   g_el_stalled = false;
   g_stall_latched = false;
+  g_az_stall_hits = 0;
+  g_el_stall_hits = 0;
 }
 
 bool stalled() { return g_stall_latched; }
