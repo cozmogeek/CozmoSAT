@@ -83,10 +83,12 @@ rotctl -m 2 -r <device_ip>[:4533]
 | GET | `/api/status` | Pose, limits, config echo |
 | GET/POST | `/api/config` | Stepper/ramp/home settings |
 | POST | `/api/goto` | `{az,el}` absolute user pose |
-| POST | `/api/step` `/api/park` `/api/stop` | Step / park / stop |
+| POST | `/api/step` `/api/stop` | Step / stop |
+| POST | `/api/park` | Home azimuth to the reed, re-zero it, then move to park elevation |
 | POST | `/api/home` | Reed + el-min home |
 | POST | `/api/cal/az` | Calibrate shared az/el steps per degree from one az revolution |
 | POST | `/api/el/zero` | Seek the elevation-min endstop and set it to 0° |
+| POST | `/api/cal/el/manual/start` `/jog` `/capture90` | Manual 0°→90° elevation calibration workflow |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |
 | POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
 | POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |
@@ -94,7 +96,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 
 ## NVS (`rotcfg`)
 
-Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`.
+Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`.
 
 ## Key source files
 

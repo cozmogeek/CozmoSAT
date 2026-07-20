@@ -137,7 +137,7 @@ static const char kIndexHtml[] = R"HTML(
         </div>
         <div style="display:flex;gap:10px;margin-top:12px">
           <button id="gotoBtn" class="btn primary" style="flex:1">Go To</button>
-          <button id="parkBtn" class="btn" style="flex:1">Park</button>
+          <button id="parkBtn" class="btn" style="flex:1">Park &amp; re-zero</button>
         </div>
       </div>
 
@@ -178,8 +178,9 @@ static const char kIndexHtml[] = R"HTML(
         <div><div class="muted">Home speed az (deg/s)</div><input id="cfgHomeAz" type="number" step="0.1" /></div>
         <div><div class="muted">Home speed el (deg/s)</div><input id="cfgHomeEl" type="number" step="0.1" /></div>
         <div><div class="muted">Az north offset (deg right of reed)</div><input id="cfgNorth" type="number" step="0.1" /></div>
-        <div><div class="muted">Park az / el</div>
-          <div style="display:flex;gap:6px"><input id="cfgParkAz" type="number" step="0.1" /><input id="cfgParkEl" type="number" step="0.1" /></div>
+        <div><div class="muted">Park elevation (azimuth homes to reed)</div>
+          <input id="cfgParkAz" type="hidden" />
+          <input id="cfgParkEl" type="number" step="0.1" />
         </div>
         <div><div class="muted">Az steps/deg</div><input id="cfgAzSpd" type="number" step="0.001" /></div>
         <div><div class="muted">El steps/deg</div><input id="cfgElSpd" type="number" step="0.001" /></div>
@@ -190,6 +191,7 @@ static const char kIndexHtml[] = R"HTML(
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
+        <label class="pill"><input id="cfgRezero00" type="checkbox" /> Re-zero on reed when commanded to 0°,0°</label>
         <label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert az direction</label>
         <label class="pill"><input id="cfgElInv" type="checkbox" /> Invert el direction</label>
       </div>
@@ -329,6 +331,7 @@ function fillCfg(s) {
   if ($("cfgIrun")) $("cfgIrun").value = s.irun_ma;
   if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
+  if ($("cfgRezero00")) $("cfgRezero00").checked = !!s.rezero_on_00;
   if ($("cfgAzInv")) $("cfgAzInv").checked = !!s.az_dir_invert;
   if ($("cfgElInv")) $("cfgElInv").checked = !!s.el_dir_invert;
 }
@@ -547,6 +550,7 @@ $("cfgSaveBtn").onclick = async () => {
     irun_ma: parseInt($("cfgIrun").value||"1200",10),
     ihold_ma: parseInt($("cfgIhold").value||"600",10),
     home_on_boot: $("cfgHomeBoot").checked,
+    rezero_on_00: $("cfgRezero00").checked,
     az_dir_invert: $("cfgAzInv").checked,
     el_dir_invert: $("cfgElInv").checked
   });

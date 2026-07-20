@@ -124,6 +124,8 @@ static constexpr uint32_t kHomeTimeoutElMs = 180000;   // 3 min
 static constexpr uint32_t kCalAzLeaveTimeoutMs = 120000;
 
 static constexpr bool kHomeOnBootDefault = false;
+// When true, commanding ~0° az and ~0° el homes azimuth on the reed first.
+static constexpr bool kRezeroOnZeroZeroDefault = true;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;
 

@@ -43,6 +43,8 @@ static int g_move_speed = 50;
 static int g_last_move_speed = 50;
 static bool g_manual_el_cal_active = false;
 static int g_manual_el_jog_dir = 0;
+static bool g_pending_post_home = false;
+static float g_pending_post_home_el = 0.0f;
 
 static portMUX_TYPE g_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static float g_cfg_az_steps_per_deg = kAzStepsPerDegDefault;
@@ -57,6 +59,7 @@ static float g_cfg_accel_el = kAccelElDegPerSec2Default;
 static float g_cfg_home_speed_az = kHomeSpeedAzDegPerSecDefault;
 static float g_cfg_home_speed_el = kHomeSpeedElDegPerSecDefault;
 static bool g_cfg_home_on_boot = kHomeOnBootDefault;
+static bool g_cfg_rezero_on_00 = kRezeroOnZeroZeroDefault;
 static bool g_cfg_az_dir_invert = kAzDirInvertDefault;
 static bool g_cfg_el_dir_invert = kElDirInvertDefault;
 static int g_cfg_sg_th_az = kStallGuardThAzDefault;
@@ -72,8 +75,9 @@ static float g_prev_user_az_for_zero = 0.0f;
 
 static void persistCfgToPrefs();
 static void pushMotionConfig();
-static void applyTarget(float az, float el);
-static void applyParkTarget();
+static void applyTarget(float az, float el, bool allow_zero_rezero = true);
+static bool startAzRezeroThenEl(float elDeg, const char* reason);
+static bool startParkSequence();
 static void cmdStopNoReply();
 static void maybeSaveAzPos(bool forceZeroCross);
 
@@ -98,6 +102,7 @@ static void loadCfgFromPrefs() {
   g_cfg_home_speed_az = prefs.getFloat("home_vaz", kHomeSpeedAzDegPerSecDefault);
   g_cfg_home_speed_el = prefs.getFloat("home_vel", kHomeSpeedElDegPerSecDefault);
   g_cfg_home_on_boot = prefs.getBool("home_boot", kHomeOnBootDefault);
+  g_cfg_rezero_on_00 = prefs.getBool("rezero_00", kRezeroOnZeroZeroDefault);
   g_cfg_az_dir_invert = prefs.getBool("az_dir_inv", kAzDirInvertDefault);
   g_cfg_el_dir_invert = prefs.getBool("el_dir_inv", kElDirInvertDefault);
   g_cfg_sg_th_az = prefs.getInt("sg_th_az", kStallGuardThAzDefault);
@@ -133,6 +138,7 @@ static void persistCfgToPrefs() {
   prefs.putFloat("home_vaz", g_cfg_home_speed_az);
   prefs.putFloat("home_vel", g_cfg_home_speed_el);
   prefs.putBool("home_boot", g_cfg_home_on_boot);
+  prefs.putBool("rezero_00", g_cfg_rezero_on_00);
   prefs.putBool("az_dir_inv", g_cfg_az_dir_invert);
   prefs.putBool("el_dir_inv", g_cfg_el_dir_invert);
   prefs.putInt("sg_th_az", g_cfg_sg_th_az);
@@ -186,10 +192,22 @@ static void pushMotionConfig() {
   steppers::applyConfig(cfg);
 }
 
-static void applyTarget(float az, float el) {
+static void applyTarget(float az, float el, bool allow_zero_rezero) {
   if (g_estop) return;
   az = clampAz(az);
   el = clampEl(el);
+
+  bool rezero_on_00 = false;
+  if (allow_zero_rezero) {
+    portENTER_CRITICAL(&g_cfg_mux);
+    rezero_on_00 = g_cfg_rezero_on_00;
+    portEXIT_CRITICAL(&g_cfg_mux);
+  }
+  if (rezero_on_00 && fabsf(az) <= kAngleEpsilonDeg && fabsf(el) <= kAngleEpsilonDeg) {
+    if (startAzRezeroThenEl(el, "goto 0,0")) return;
+    // If home is busy, fall through to a normal calculated move.
+  }
+
   g_target_az = az;
   g_target_el = el;
   g_has_target = true;
@@ -201,14 +219,32 @@ static void applyTarget(float az, float el) {
   logbuf::printf("target az=%.2f el=%.2f\n", static_cast<double>(az), static_cast<double>(el));
 }
 
-static void applyParkTarget() {
-  float paz = kParkAzimuth;
-  float pel = kParkElevation;
+static bool startAzRezeroThenEl(float elDeg, const char* reason) {
+  if (g_estop || home::busy()) return false;
+  float home_speed_az = kHomeSpeedAzDegPerSecDefault;
   portENTER_CRITICAL(&g_cfg_mux);
-  paz = g_cfg_park_az_deg;
-  pel = g_cfg_park_el_deg;
+  home_speed_az = g_cfg_home_speed_az;
   portEXIT_CRITICAL(&g_cfg_mux);
-  applyTarget(paz, pel);
+
+  g_has_target = false;
+  g_move_dir = 0;
+  g_manual_el_cal_active = false;
+  g_manual_el_jog_dir = 0;
+  if (!home::startHomeAz(home_speed_az)) return false;
+  g_pending_post_home = true;
+  g_pending_post_home_el = clampEl(elDeg);
+  g_stopped = false;
+  logbuf::printf("%s: homing azimuth to reed, then el=%.2f\n", reason ? reason : "rezero",
+                 static_cast<double>(g_pending_post_home_el));
+  return true;
+}
+
+static bool startParkSequence() {
+  float park_el = kParkElevation;
+  portENTER_CRITICAL(&g_cfg_mux);
+  park_el = g_cfg_park_el_deg;
+  portEXIT_CRITICAL(&g_cfg_mux);
+  return startAzRezeroThenEl(park_el, "park");
 }
 
 static void cmdStopNoReply() {
@@ -216,6 +252,7 @@ static void cmdStopNoReply() {
   g_has_target = false;
   g_move_dir = 0;
   g_move_speed = 0;
+  g_pending_post_home = false;
   home::abort();
   steppers::stop();
 }
@@ -288,6 +325,19 @@ static void controlTask(void* /*param*/) {
       // restart cannot restore the pre-home azimuth.
       persistAzPosNow();
       home::clearAzHomeComplete();
+      if (g_pending_post_home) {
+        const float el = g_pending_post_home_el;
+        g_pending_post_home = false;
+        // Direct move only — do not recurse into another reed home.
+        applyTarget(steppers::userAzDeg(), el, false);
+        logbuf::printf("rezero complete: azimuth at reed; moving elevation to %.2f deg\n",
+                       static_cast<double>(el));
+      }
+    }
+    if (g_pending_post_home && home::phase() == home::Phase::Error) {
+      g_pending_post_home = false;
+      g_stopped = true;
+      logbuf::println("rezero aborted because azimuth home failed");
     }
 
     if (home::calAzComplete()) {
@@ -542,8 +592,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       return;
     }
     if (name == "park") {
-      applyParkTarget();
-      sendRprt(client, kRigOk);
+      sendRprt(client, startParkSequence() ? kRigOk : kRigEnavail);
       return;
     }
     if (name == "dump_state") {
@@ -601,8 +650,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       break;
     }
     case 'K':
-      applyParkTarget();
-      sendRprt(client, kRigOk);
+      sendRprt(client, startParkSequence() ? kRigOk : kRigEnavail);
       break;
     case '_':
       client.printf("%s\n", kRotctlGetInfoModel);
@@ -769,7 +817,7 @@ static String httpReadBody(WiFiClient& client, int contentLength) {
 
 static void fillStatusJson(char* buf, size_t cap) {
   float paz, pel, vmax_az, vmax_el, accel_az, accel_el, home_az, home_el, north, az_spd, el_spd;
-  bool home_boot, az_inv, el_inv;
+  bool home_boot, rezero_00, az_inv, el_inv;
   int sg_az, sg_el;
   uint16_t irun, ihold;
   portENTER_CRITICAL(&g_cfg_mux);
@@ -785,6 +833,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   az_spd = g_cfg_az_steps_per_deg;
   el_spd = g_cfg_el_steps_per_deg;
   home_boot = g_cfg_home_on_boot;
+  rezero_00 = g_cfg_rezero_on_00;
   az_inv = g_cfg_az_dir_invert;
   el_inv = g_cfg_el_dir_invert;
   sg_az = g_cfg_sg_th_az;
@@ -798,7 +847,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   snprintf(
       buf, cap,
       "{\"ok\":true,\"az\":%.3f,\"el\":%.3f,\"target_az\":%.3f,\"target_el\":%.3f,\"has_target\":%s,"
-      "\"stopped\":%s,\"estop\":%s,\"homed\":%s,\"home_on_boot\":%s,\"home_phase\":\"%s\","
+      "\"stopped\":%s,\"estop\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"home_phase\":\"%s\","
       "\"home_error\":\"%s\",\"running\":%s,\"stalled\":%s,\"az_stalled\":%s,\"el_stalled\":%s,"
       "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,"
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
@@ -812,7 +861,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
       static_cast<double>(g_target_az), static_cast<double>(g_target_el), g_has_target ? "true" : "false",
       g_stopped ? "true" : "false", g_estop ? "true" : "false", home::isHomed() ? "true" : "false",
-      home_boot ? "true" : "false", home::phaseName(), home::lastError(),
+      home_boot ? "true" : "false", rezero_00 ? "true" : "false", home::phaseName(), home::lastError(),
       steppers::isRunning() ? "true" : "false", steppers::stalled() ? "true" : "false",
       steppers::azStalled() ? "true" : "false", steppers::elStalled() ? "true" : "false",
       limits::reedActive() ? "true" : "false", limits::elMinActive() ? "true" : "false",
@@ -987,7 +1036,8 @@ static void httpHandleClient(WiFiClient& client) {
     float park_az = g_cfg_park_az_deg, park_el = g_cfg_park_el_deg;
     float vmax_az = g_cfg_vmax_az, vmax_el = g_cfg_vmax_el, accel_az = g_cfg_accel_az, accel_el = g_cfg_accel_el;
     float home_az = g_cfg_home_speed_az, home_el = g_cfg_home_speed_el;
-    bool home_boot = g_cfg_home_on_boot, az_inv = g_cfg_az_dir_invert, el_inv = g_cfg_el_dir_invert;
+    bool home_boot = g_cfg_home_on_boot, rezero_00 = g_cfg_rezero_on_00, az_inv = g_cfg_az_dir_invert,
+         el_inv = g_cfg_el_dir_invert;
     int sg_az = g_cfg_sg_th_az, sg_el = g_cfg_sg_th_el;
     uint16_t irun = g_cfg_irun_ma, ihold = g_cfg_ihold_ma;
     portEXIT_CRITICAL(&g_cfg_mux);
@@ -1008,6 +1058,12 @@ static void httpHandleClient(WiFiClient& client) {
 
     bool found = false;
     if (!parseJsonBoolField(body, "\"home_on_boot\"", home_boot, found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (found) any = true;
+    if (!parseJsonBoolField(body, "\"rezero_on_00\"", rezero_00, found)) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
                       "{\"ok\":false,\"error\":\"bad_json\"}\n");
       return;
@@ -1086,6 +1142,7 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_home_speed_az = home_az;
     g_cfg_home_speed_el = home_el;
     g_cfg_home_on_boot = home_boot;
+    g_cfg_rezero_on_00 = rezero_00;
     g_cfg_az_dir_invert = az_inv;
     g_cfg_el_dir_invert = el_inv;
     g_cfg_sg_th_az = sg_az;
@@ -1363,7 +1420,11 @@ static void httpHandleClient(WiFiClient& client) {
       return;
     }
     if (path == "/api/park") {
-      applyParkTarget();
+      if (!startParkSequence()) {
+        httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"busy\"}\n");
+        return;
+      }
       httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
       return;
     }
