@@ -86,7 +86,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/step` `/api/stop` | Step / stop |
 | POST | `/api/park` | Home azimuth to the reed, re-zero it, then move to park elevation |
 | POST | `/api/home` | Reed + el-min home |
-| POST | `/api/cal/az` | Calibrate shared az/el steps per degree from one az revolution |
+| POST | `/api/cal/az` | Calibrate azimuth steps per degree from one az revolution |
 | POST | `/api/el/zero` | Seek the elevation-min endstop and set it to 0° |
 | POST | `/api/cal/el/manual/start` `/jog` `/capture90` | Manual 0°→90° elevation calibration workflow |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |

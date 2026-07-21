@@ -343,14 +343,12 @@ static void controlTask(void* /*param*/) {
     if (home::calAzComplete()) {
       const float steps_per_deg = home::lastCalAzStepsPerDeg();
       portENTER_CRITICAL(&g_cfg_mux);
-      // Both axes use the same motor, microstepping, and gear ratio.
       g_cfg_az_steps_per_deg = steps_per_deg;
-      g_cfg_el_steps_per_deg = steps_per_deg;
       portEXIT_CRITICAL(&g_cfg_mux);
       home::clearCalFlags();
       pushMotionConfig();
       persistCfgToPrefs();
-      logbuf::printf("cal: applied %.3f steps/deg to az and el\n", static_cast<double>(steps_per_deg));
+      logbuf::printf("cal az: applied %.3f steps/deg\n", static_cast<double>(steps_per_deg));
     }
     if (home::calElComplete()) {
       portENTER_CRITICAL(&g_cfg_mux);
