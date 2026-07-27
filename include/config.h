@@ -122,6 +122,12 @@ static constexpr uint32_t kAzPosSavePeriodMs = 10000;
 static constexpr uint32_t kHomeTimeoutAzMs = 900000;   // 15 min
 static constexpr uint32_t kHomeTimeoutElMs = 180000;   // 3 min
 static constexpr uint32_t kCalAzLeaveTimeoutMs = 120000;
+// Abort coarse reed seek if we travel farther than this without finding it
+// (prevents multi-turn cable wrap from a wrong-direction search).
+static constexpr float kAzHomeMaxSeekDeg = 400.0f;
+// Elevation home: crawl within this many software degrees of expected 0°.
+static constexpr float kElHomeSlowApproachDeg = 8.0f;
+static constexpr float kElHomeSlowSpeedScale = 0.25f;
 
 static constexpr bool kHomeOnBootDefault = false;
 // When true, commanding ~0° az and ~0° el homes azimuth on the reed first.

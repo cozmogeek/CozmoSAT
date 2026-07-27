@@ -59,6 +59,8 @@ bool calAzComplete();
 bool calElComplete();
 bool azHomeComplete();
 void clearAzHomeComplete();
+bool elHomeComplete();
+void clearElHomeComplete();
 void clearCalFlags();
 
 }  // namespace home

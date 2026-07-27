@@ -178,7 +178,7 @@ static const char kIndexHtml[] = R"HTML(
         <div><div class="muted">Home speed az (deg/s)</div><input id="cfgHomeAz" type="number" step="0.1" /></div>
         <div><div class="muted">Home speed el (deg/s)</div><input id="cfgHomeEl" type="number" step="0.1" /></div>
         <div><div class="muted">Az north offset (deg right of reed)</div><input id="cfgNorth" type="number" step="0.1" /></div>
-        <div><div class="muted">Park elevation (azimuth homes to reed)</div>
+        <div><div class="muted">Park elevation (after az reed + el min home)</div>
           <input id="cfgParkAz" type="hidden" />
           <input id="cfgParkEl" type="number" step="0.1" />
         </div>

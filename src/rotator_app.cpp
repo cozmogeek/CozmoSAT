@@ -43,7 +43,8 @@ static int g_move_speed = 50;
 static int g_last_move_speed = 50;
 static bool g_manual_el_cal_active = false;
 static int g_manual_el_jog_dir = 0;
-static bool g_pending_post_home = false;
+static bool g_pending_post_home = false;       // waiting for az reed home
+static bool g_pending_after_el_home = false;  // waiting for el min home, then optional move
 static float g_pending_post_home_el = 0.0f;
 
 static portMUX_TYPE g_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -230,12 +231,13 @@ static bool startAzRezeroThenEl(float elDeg, const char* reason) {
   g_move_dir = 0;
   g_manual_el_cal_active = false;
   g_manual_el_jog_dir = 0;
+  g_pending_after_el_home = false;
   if (!home::startHomeAz(home_speed_az)) return false;
   g_pending_post_home = true;
   g_pending_post_home_el = clampEl(elDeg);
   g_stopped = false;
-  logbuf::printf("%s: homing azimuth to reed, then el=%.2f\n", reason ? reason : "rezero",
-                 static_cast<double>(g_pending_post_home_el));
+  logbuf::printf("%s: homing az reed, then el min endstop (final el=%.2f)\n",
+                 reason ? reason : "rezero", static_cast<double>(g_pending_post_home_el));
   return true;
 }
 
@@ -253,6 +255,7 @@ static void cmdStopNoReply() {
   g_move_dir = 0;
   g_move_speed = 0;
   g_pending_post_home = false;
+  g_pending_after_el_home = false;
   home::abort();
   steppers::stop();
 }
@@ -326,18 +329,40 @@ static void controlTask(void* /*param*/) {
       persistAzPosNow();
       home::clearAzHomeComplete();
       if (g_pending_post_home) {
-        const float el = g_pending_post_home_el;
         g_pending_post_home = false;
-        // Direct move only — do not recurse into another reed home.
-        applyTarget(steppers::userAzDeg(), el, false);
-        logbuf::printf("rezero complete: azimuth at reed; moving elevation to %.2f deg\n",
-                       static_cast<double>(el));
+        float home_speed_el;
+        portENTER_CRITICAL(&g_cfg_mux);
+        home_speed_el = g_cfg_home_speed_el;
+        portEXIT_CRITICAL(&g_cfg_mux);
+        if (!home::startHomeEl(home_speed_el)) {
+          g_stopped = true;
+          logbuf::println("rezero: elevation home failed to start");
+        } else {
+          g_pending_after_el_home = true;
+          logbuf::println("rezero: azimuth at reed; seeking elevation min endstop");
+        }
       }
     }
-    if (g_pending_post_home && home::phase() == home::Phase::Error) {
+    if (home::elHomeComplete()) {
+      home::clearElHomeComplete();
+      if (g_pending_after_el_home) {
+        g_pending_after_el_home = false;
+        // True 0°: min endstop is active. Only move again if park/final el is above zero.
+        if (fabsf(g_pending_post_home_el) > kAngleEpsilonDeg) {
+          applyTarget(steppers::userAzDeg(), g_pending_post_home_el, false);
+          logbuf::printf("rezero: elevation zeroed at min endstop; moving to el=%.2f\n",
+                         static_cast<double>(g_pending_post_home_el));
+        } else {
+          g_stopped = true;
+          logbuf::println("rezero complete: az at reed, el at min endstop (0 deg)");
+        }
+      }
+    }
+    if ((g_pending_post_home || g_pending_after_el_home) && home::phase() == home::Phase::Error) {
       g_pending_post_home = false;
+      g_pending_after_el_home = false;
       g_stopped = true;
-      logbuf::println("rezero aborted because azimuth home failed");
+      logbuf::println("rezero aborted because home failed");
     }
 
     if (home::calAzComplete()) {

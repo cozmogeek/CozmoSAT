@@ -84,7 +84,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 | GET/POST | `/api/config` | Stepper/ramp/home settings |
 | POST | `/api/goto` | `{az,el}` absolute user pose |
 | POST | `/api/step` `/api/stop` | Step / stop |
-| POST | `/api/park` | Home azimuth to the reed, re-zero it, then move to park elevation |
+| POST | `/api/park` | Home azimuth to the reed and elevation to the min endstop, then move to park elevation if needed |
 | POST | `/api/home` | Reed + el-min home |
 | POST | `/api/cal/az` | Calibrate azimuth steps per degree from one az revolution |
 | POST | `/api/el/zero` | Seek the elevation-min endstop and set it to 0° |
