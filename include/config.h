@@ -127,7 +127,8 @@ static constexpr uint32_t kCalAzLeaveTimeoutMs = 120000;
 static constexpr float kAzHomeMaxSeekDeg = 400.0f;
 // Elevation home: crawl within this many software degrees of expected 0°.
 static constexpr float kElHomeSlowApproachDeg = 8.0f;
-static constexpr float kElHomeSlowSpeedScale = 0.25f;
+// Final approach (az reed re-hit / el near 0°) runs at this fraction of home speed.
+static constexpr float kHomeSlowSpeedScale = 0.5f;
 
 static constexpr bool kHomeOnBootDefault = false;
 // When true, commanding ~0° az and ~0° el homes azimuth on the reed first.

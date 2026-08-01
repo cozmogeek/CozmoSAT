@@ -54,7 +54,8 @@ float elMechDeg();
 float userAzDeg();
 float userElDeg();
 
-void stop();
+void stop();       // decelerate to stop using configured acceleration
+void forceStop();  // immediate halt (e-stop, endstops, stall, home latch)
 bool isRunning();
 bool azRunning();
 bool elRunning();

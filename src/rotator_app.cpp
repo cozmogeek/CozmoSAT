@@ -412,7 +412,7 @@ static void controlTask(void* /*param*/) {
 
     if (limits::elMinActive()) {
       if (g_manual_el_cal_active && g_manual_el_jog_dir < 0 && steppers::elRunning()) {
-        steppers::stop();
+        steppers::forceStop();
         steppers::setElSteps(0);
         g_manual_el_jog_dir = 0;
         logbuf::println("manual el cal: min endstop reached; reset to 0 deg");

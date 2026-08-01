@@ -93,7 +93,7 @@ static void setErr(const char* msg) {
   strncpy(g_err, msg, sizeof(g_err) - 1);
   g_err[sizeof(g_err) - 1] = 0;
   g_phase = Phase::Error;
-  steppers::stop();
+  steppers::forceStop();
   logbuf::printf("home error: %s\n", msg);
 }
 
@@ -116,7 +116,7 @@ static bool azSeekTravelExceeded() {
 
 static void driveAzTowardReed() {
   // Left / CCW seeks reed per plan ("hit reed rotating left").
-  const float spd = g_slow_az_left_approach ? fmaxf(0.1f, g_home_az_spd * 0.25f) : g_home_az_spd;
+  const float spd = g_slow_az_left_approach ? fmaxf(0.1f, g_home_az_spd * kHomeSlowSpeedScale) : g_home_az_spd;
   steppers::startJogAtDegPerSec(1 << 3 /*LEFT*/, spd, g_home_el_spd);
 }
 
@@ -128,7 +128,7 @@ static float elHomeSpeedDegS() {
   // Near (or past) the software 0° estimate, creep so a slightly-lost
   // position does not slam the min endstop at full home speed.
   if (steppers::userElDeg() <= kElHomeSlowApproachDeg) {
-    return fmaxf(0.1f, g_home_el_spd * kElHomeSlowSpeedScale);
+    return fmaxf(0.1f, g_home_el_spd * kHomeSlowSpeedScale);
   }
   return g_home_el_spd;
 }
@@ -170,7 +170,7 @@ void tick() {
             driveAzTowardReed();
           }
         } else if (limits::reedRising()) {
-          steppers::stop();
+          steppers::forceStop();
           steppers::setAzSteps(0);
           g_az_home_done = true;
           if (g_az_only_home) {
@@ -186,7 +186,7 @@ void tick() {
       } else if (limits::reedRising() || (limits::reedActive() && !steppers::azRunning())) {
         // First hit from a positive position: pass through to the right until
         // the reed clears, then reapproach left for a repeatable edge.
-        steppers::stop();
+        steppers::forceStop();
         g_az_seek_start_steps = steppers::azSteps();
         g_az_clear_inactive_count = 0;
         enter(Phase::AzClearReedRight);
@@ -225,7 +225,7 @@ void tick() {
         // on the wrong side of the switch.
         if (g_az_clear_inactive_count < 255) ++g_az_clear_inactive_count;
         if (g_az_clear_inactive_count >= 5) {
-          steppers::stop();
+          steppers::forceStop();
           g_slow_az_left_approach = true;
           g_az_slow_edge_armed = false;
           g_az_seek_start_steps = steppers::azSteps();
@@ -244,7 +244,7 @@ void tick() {
         return;
       }
       if (limits::elMinActive()) {
-        steppers::stop();
+        steppers::forceStop();
         steppers::setElSteps(0);
         g_el_home_done = true;
         if (!g_el_only_home) g_homed = true;
@@ -268,7 +268,7 @@ void tick() {
         return;
       }
       if (limits::reedActive()) {
-        steppers::stop();
+        steppers::forceStop();
         g_cal_az_marked = false;
         g_cal_az_cleared = false;
         enter(Phase::CalAzLeave);
@@ -315,7 +315,7 @@ void tick() {
           logbuf::println("cal az: first reed (CW) marked");
         } else {
           // Second CW rising edge — one full revolution.
-          steppers::stop();
+          steppers::forceStop();
           const int32_t steps = steppers::azSteps() - g_cal_az_start;
           const int32_t absSteps = steps < 0 ? -steps : steps;
           if (absSteps < 100) {
@@ -340,7 +340,7 @@ void tick() {
         return;
       }
       if (limits::elMinActive()) {
-        steppers::stop();
+        steppers::forceStop();
         steppers::setElSteps(0);
         enter(Phase::CalElToMax);
         steppers::startJogAtDegPerSec(1 << 1 /*UP*/, g_home_az_spd, g_home_el_spd);
@@ -355,7 +355,7 @@ void tick() {
         return;
       }
       if (limits::elMaxActive()) {
-        steppers::stop();
+        steppers::forceStop();
         const int32_t steps = steppers::elSteps();
         const int32_t absSteps = steps < 0 ? -steps : steps;
         if (absSteps < 50) {
@@ -431,7 +431,7 @@ bool startHome(float homeSpeedAzDegS, float homeSpeedElDegS) {
   g_home_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   g_home_el_spd = homeSpeedElDegS > 0.1f ? homeSpeedElDegS : kHomeSpeedElDegPerSecDefault;
   steppers::clearStall();
-  steppers::stop();
+  steppers::forceStop();
   steppers::setDriversEnabled(true);
 
   // Direction is relative to the reed (mechanical 0), not user/north az.
@@ -463,7 +463,7 @@ bool startHomeAz(float homeSpeedAzDegS) {
   g_az_clear_inactive_count = 0;
   g_home_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   steppers::clearStall();
-  steppers::stop();
+  steppers::forceStop();
   steppers::setDriversEnabled(true);
 
   const float mech = steppers::azMechDeg();
@@ -488,7 +488,7 @@ bool startHomeEl(float homeSpeedElDegS) {
   g_el_home_done = false;
   g_home_el_spd = homeSpeedElDegS > 0.1f ? homeSpeedElDegS : kHomeSpeedElDegPerSecDefault;
   steppers::clearStall();
-  steppers::stop();
+  steppers::forceStop();
   steppers::setDriversEnabled(true);
   enter(Phase::ElSeekMin);
   driveElTowardMin();
@@ -504,7 +504,7 @@ bool startCalAz(float homeSpeedAzDegS) {
   g_cal_az_start = 0;
   g_cal_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   steppers::clearStall();
-  steppers::stop();
+  steppers::forceStop();
   steppers::setDriversEnabled(true);
   enter(Phase::CalAzSeekFirst);
   driveAzLeftCal();
@@ -517,14 +517,14 @@ bool startCalEl(float homeSpeedElDegS) {
   g_cal_el_done = false;
   g_home_el_spd = homeSpeedElDegS > 0.1f ? homeSpeedElDegS : kHomeSpeedElDegPerSecDefault;
   steppers::clearStall();
-  steppers::stop();
+  steppers::forceStop();
   steppers::setDriversEnabled(true);
   enter(Phase::CalElSeekMin);
   return true;
 }
 
 void abort() {
-  steppers::stop();
+  steppers::forceStop();
   g_phase = Phase::Idle;
 }
 

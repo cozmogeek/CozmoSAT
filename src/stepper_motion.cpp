@@ -235,7 +235,7 @@ DriverCommunication azCommunication() { return g_az_comm; }
 DriverCommunication elCommunication() { return g_el_comm; }
 
 void setDriversEnabled(bool enabled) {
-  if (!enabled) stop();
+  if (!enabled) forceStop();
   writeEnablePin(enabled);
 }
 
@@ -259,6 +259,12 @@ float userAzDeg() { return azMechDeg() - g_cfg.az_north_offset_deg; }
 float userElDeg() { return elMechDeg(); }
 
 void stop() {
+  // Uses setAcceleration for deceleration (same value as accel).
+  if (g_az) g_az->stopMove();
+  if (g_el) g_el->stopMove();
+}
+
+void forceStop() {
   if (g_az) g_az->forceStopAndNewPosition(g_az->getCurrentPosition());
   if (g_el) g_el->forceStopAndNewPosition(g_el->getCurrentPosition());
 }
