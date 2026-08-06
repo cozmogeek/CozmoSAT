@@ -267,9 +267,15 @@ static void engageEstop() {
   logbuf::println("E-STOP engaged");
 }
 
+static bool g_wifi_connected = false;
+static bool g_ota_started = false;
+static uint32_t g_wifi_next_attempt_ms = 0;
+
 static void setupOta() {
+  if (g_ota_started) return;
   if (strlen(OTA_PASSWORD) == 0) {
     logbuf::println("OTA disabled: OTA_PASSWORD is empty");
+    g_ota_started = true;
     return;
   }
 
@@ -314,7 +320,35 @@ static void setupOta() {
   });
 
   ArduinoOTA.begin();
+  g_ota_started = true;
   logbuf::printf("OTA ready: %s.local (password protected)\n", OTA_HOSTNAME);
+}
+
+static void onWifiConnected() {
+  g_wifi_connected = true;
+  logbuf::printf("wifi ok ip=%s rssi=%d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  setupOta();
+}
+
+static void maintainWifi() {
+  const wl_status_t st = WiFi.status();
+  if (st == WL_CONNECTED) {
+    if (!g_wifi_connected) onWifiConnected();
+    return;
+  }
+
+  if (g_wifi_connected) {
+    g_wifi_connected = false;
+    logbuf::printf("wifi lost status=%d — will reconnect\n", static_cast<int>(st));
+    g_wifi_next_attempt_ms = 0;
+  }
+
+  const uint32_t now = millis();
+  if (static_cast<int32_t>(now - g_wifi_next_attempt_ms) < 0) return;
+  g_wifi_next_attempt_ms = now + kWifiReconnectIntervalMs;
+  logbuf::printf("wifi reconnecting ssid=%s\n", WIFI_SSID);
+  WiFi.disconnect();
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
 static void controlTask(void* /*param*/) {
@@ -1544,17 +1578,19 @@ void rotator_app_setup() {
   pushMotionConfig();
 
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(false);
   logbuf::printf("wifi connecting ssid=%s\n", WIFI_SSID);
-  uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - start) < 20000) {
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  const uint32_t start = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - start) < kWifiConnectTimeoutMs) {
     delay(250);
   }
   if (WiFi.status() == WL_CONNECTED) {
-    logbuf::printf("wifi ok ip=%s\n", WiFi.localIP().toString().c_str());
-    setupOta();
+    onWifiConnected();
   } else {
-    logbuf::println("wifi FAILED");
+    logbuf::println("wifi FAILED — will keep retrying");
+    g_wifi_next_attempt_ms = millis() + kWifiReconnectIntervalMs;
   }
 
   xTaskCreatePinnedToCore(controlTask, "control", 6144, nullptr, 2, nullptr, 1);
@@ -1574,7 +1610,8 @@ void rotator_app_setup() {
 }
 
 void rotator_app_loop() {
-  if (WiFi.status() == WL_CONNECTED && strlen(OTA_PASSWORD) > 0) {
+  maintainWifi();
+  if (g_wifi_connected && strlen(OTA_PASSWORD) > 0) {
     ArduinoOTA.handle();
   }
   delay(5);

@@ -10,6 +10,10 @@
 #define WIFI_PASS ""
 #endif
 
+// Boot wait, then background reconnect if the AP drops (yard / weak signal).
+static constexpr uint32_t kWifiConnectTimeoutMs = 20000;
+static constexpr uint32_t kWifiReconnectIntervalMs = 15000;
+
 // ArduinoOTA (PlatformIO wireless upload)
 #ifndef OTA_HOSTNAME
 #define OTA_HOSTNAME "cozmosat-rotator"
