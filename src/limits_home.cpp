@@ -65,6 +65,7 @@ bool g_el_home_done = false;
 bool g_el_slow_logged = false;
 bool g_slow_az_left_approach = false;
 bool g_az_slow_edge_armed = false;  // ignore reed until firmly clear and moving left
+bool g_az_seek_reversed = false;    // one reverse if coarse seek misses the reed
 uint8_t g_az_clear_inactive_count = 0;
 char g_err[48] = {0};
 float g_home_az_spd = kHomeSpeedAzDegPerSecDefault;
@@ -155,7 +156,29 @@ void tick() {
         setErr("az_home_timeout");
         return;
       }
+      if (steppers::azAtMin()) {
+        if (!g_slow_az_left_approach && !g_az_seek_reversed) {
+          g_az_seek_reversed = true;
+          steppers::forceStop();
+          g_az_seek_start_steps = steppers::azSteps();
+          enter(Phase::AzSeekReedRight);
+          driveAzRightHome();
+          logbuf::println("home: hit −270 travel limit; reversing right");
+          return;
+        }
+        setErr("az_travel_limit");
+        return;
+      }
       if (!g_slow_az_left_approach && azSeekTravelExceeded()) {
+        if (!g_az_seek_reversed) {
+          g_az_seek_reversed = true;
+          steppers::forceStop();
+          g_az_seek_start_steps = steppers::azSteps();
+          enter(Phase::AzSeekReedRight);
+          driveAzRightHome();
+          logbuf::println("home: left seek missed reed; reversing right");
+          return;
+        }
         setErr("az_home_seek_too_far");
         return;
       }
@@ -201,7 +224,29 @@ void tick() {
         setErr("az_home_right_timeout");
         return;
       }
+      if (steppers::azAtMax()) {
+        if (!g_az_seek_reversed) {
+          g_az_seek_reversed = true;
+          steppers::forceStop();
+          g_az_seek_start_steps = steppers::azSteps();
+          enter(Phase::AzSeekReedLeft);
+          driveAzTowardReed();
+          logbuf::println("home: hit +270 travel limit; reversing left");
+          return;
+        }
+        setErr("az_travel_limit");
+        return;
+      }
       if (azSeekTravelExceeded()) {
+        if (!g_az_seek_reversed) {
+          g_az_seek_reversed = true;
+          steppers::forceStop();
+          g_az_seek_start_steps = steppers::azSteps();
+          enter(Phase::AzSeekReedLeft);
+          driveAzTowardReed();
+          logbuf::println("home: right seek missed reed; reversing left");
+          return;
+        }
         setErr("az_home_seek_too_far");
         return;
       }
@@ -218,6 +263,10 @@ void tick() {
     case Phase::AzClearReedRight: {
       if (timedOut(kHomeTimeoutAzMs)) {
         setErr("az_home_clear_timeout");
+        return;
+      }
+      if (steppers::azAtMax()) {
+        setErr("az_travel_limit");
         return;
       }
       if (!limits::reedActive()) {
@@ -267,6 +316,10 @@ void tick() {
         setErr("cal_az_timeout");
         return;
       }
+      if (steppers::azAtMin()) {
+        setErr("az_travel_limit");
+        return;
+      }
       if (limits::reedActive()) {
         steppers::forceStop();
         g_cal_az_marked = false;
@@ -284,6 +337,10 @@ void tick() {
         setErr("cal_az_leave_timeout");
         return;
       }
+      if (steppers::azAtMax()) {
+        setErr("az_travel_limit");
+        return;
+      }
       if (!limits::reedActive()) {
         g_cal_az_cleared = true;
         enter(Phase::CalAzSeekSecond);
@@ -297,6 +354,10 @@ void tick() {
       // While rotating right: first reed hit marks start; after clearing, second hit = 360°.
       if (timedOut(kHomeTimeoutAzMs)) {
         setErr("cal_az_second_timeout");
+        return;
+      }
+      if (steppers::azAtMax()) {
+        setErr("az_travel_limit");
         return;
       }
       if (!limits::reedActive()) {
@@ -428,6 +489,7 @@ bool startHome(float homeSpeedAzDegS, float homeSpeedElDegS) {
   g_slow_az_left_approach = false;
   g_az_slow_edge_armed = false;
   g_az_clear_inactive_count = 0;
+  g_az_seek_reversed = false;
   g_home_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   g_home_el_spd = homeSpeedElDegS > 0.1f ? homeSpeedElDegS : kHomeSpeedElDegPerSecDefault;
   steppers::clearStall();
@@ -461,6 +523,7 @@ bool startHomeAz(float homeSpeedAzDegS) {
   g_slow_az_left_approach = false;
   g_az_slow_edge_armed = false;
   g_az_clear_inactive_count = 0;
+  g_az_seek_reversed = false;
   g_home_az_spd = homeSpeedAzDegS > 0.1f ? homeSpeedAzDegS : kHomeSpeedAzDegPerSecDefault;
   steppers::clearStall();
   steppers::forceStop();

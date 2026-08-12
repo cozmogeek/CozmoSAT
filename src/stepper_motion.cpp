@@ -1,10 +1,12 @@
 #include "stepper_motion.h"
 
 #include <Arduino.h>
+#include <cmath>
 #include <FastAccelStepper.h>
 #include <HardwareSerial.h>
 #include <TMCStepper.h>
 
+#include "az_motion.h"
 #include "config.h"
 #include "log_buffer.h"
 
@@ -258,6 +260,11 @@ float elMechDeg() { return elStepsToMech(elSteps()); }
 float userAzDeg() { return azMechDeg() - g_cfg.az_north_offset_deg; }
 float userElDeg() { return elMechDeg(); }
 
+void setUserAzDeg(float azDeg) {
+  const float mechAz = azDeg + g_cfg.az_north_offset_deg;
+  setAzSteps(degToAzSteps(mechAz));
+}
+
 void stop() {
   // Uses setAcceleration for deceleration (same value as accel).
   if (g_az) g_az->stopMove();
@@ -276,9 +283,15 @@ bool elRunning() { return g_el && g_el->isRunning(); }
 void moveToUser(float azDeg, float elDeg) {
   if (!g_drivers_enabled || !g_az || !g_el) return;
   applySpeedAccel();
-  const float mechAz = azDeg + g_cfg.az_north_offset_deg;
+  float az = azClampUser(azDeg, kAzUserMinDeg, kAzUserMaxDeg);
+  const float cur = userAzDeg();
+  // Already outside the window: only crawl back to the nearest edge (never a 360° leap).
+  if (cur < kAzUserMinDeg) az = kAzUserMinDeg;
+  if (cur > kAzUserMaxDeg) az = kAzUserMaxDeg;
+  const float el = elClampUser(elDeg, kElUserMinDeg, kElUserMaxDeg);
+  const float mechAz = az + g_cfg.az_north_offset_deg;
   g_az->moveTo(degToAzSteps(mechAz));
-  g_el->moveTo(degToElSteps(elDeg));
+  g_el->moveTo(degToElSteps(el));
 }
 
 void startJog(int dirBits, float speedScale01to1) {
@@ -292,8 +305,8 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
   if (azDegPerSec < 0.05f) azDegPerSec = 0.05f;
   if (elDegPerSec < 0.05f) elDegPerSec = 0.05f;
 
-  const bool left = (dirBits & (1 << 3)) || (dirBits & (1 << 5)) || (dirBits & (1 << 7));
-  const bool right = (dirBits & (1 << 4)) || (dirBits & (1 << 6)) || (dirBits & (1 << 8));
+  bool left = (dirBits & (1 << 3)) || (dirBits & (1 << 5)) || (dirBits & (1 << 7));
+  bool right = (dirBits & (1 << 4)) || (dirBits & (1 << 6)) || (dirBits & (1 << 8));
   const bool up = (dirBits & (1 << 1)) || (dirBits & (1 << 5)) || (dirBits & (1 << 6));
   const bool down = (dirBits & (1 << 2)) || (dirBits & (1 << 7)) || (dirBits & (1 << 8));
 
@@ -301,6 +314,9 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
   g_el->setSpeedInHz(degPerSecToHz(elDegPerSec, g_cfg.el_steps_per_deg));
   g_az->setAcceleration(degPerSec2ToAccel(g_cfg.accel_az_deg_s2, g_cfg.az_steps_per_deg));
   g_el->setAcceleration(degPerSec2ToAccel(g_cfg.accel_el_deg_s2, g_cfg.el_steps_per_deg));
+
+  if (left && azAtMin()) left = false;
+  if (right && azAtMax()) right = false;
 
   if (left && !right) {
     g_az->runBackward();
@@ -321,12 +337,16 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
 
 void stopJog() { stop(); }
 
-void testJogRelative(bool axisAz, int dirSign, float deg) {
+void testJogRelative(bool axisAz, int dirSign, float deg, bool ignoreAzTravelLimit) {
   if (!g_drivers_enabled || !g_az || !g_el) return;
   if (deg < 0.1f) deg = 0.1f;
   applySpeedAccel();
-  const float signedDeg = (dirSign >= 0) ? deg : -deg;
+  float signedDeg = (dirSign >= 0) ? deg : -deg;
   if (axisAz) {
+    if (!ignoreAzTravelLimit) {
+      signedDeg = azClipRelative(userAzDeg(), signedDeg, kAzUserMinDeg, kAzUserMaxDeg);
+      if (fabsf(signedDeg) < 0.05f) return;
+    }
     g_az->move(degToAzSteps(signedDeg));
   } else {
     g_el->move(degToElSteps(signedDeg));
@@ -413,6 +433,25 @@ void forceStopOnElMax() {
   if (g_el && g_el->isRunning()) {
     g_el->forceStopAndNewPosition(g_el->getCurrentPosition());
   }
+}
+
+void forceStopAz() {
+  if (g_az && g_az->isRunning()) {
+    g_az->forceStopAndNewPosition(g_az->getCurrentPosition());
+  }
+}
+
+bool azAtMin() { return azAtOrPastMin(userAzDeg(), kAzUserMinDeg); }
+bool azAtMax() { return azAtOrPastMax(userAzDeg(), kAzUserMaxDeg); }
+
+bool azMovingLeft() {
+  if (!g_az || !g_az->isRunning()) return false;
+  return g_az->getCurrentSpeedInMilliHz() < 0;
+}
+
+bool azMovingRight() {
+  if (!g_az || !g_az->isRunning()) return false;
+  return g_az->getCurrentSpeedInMilliHz() > 0;
 }
 
 }  // namespace steppers

@@ -100,6 +100,7 @@ static constexpr bool kElMinActiveLow = false;
 static constexpr bool kElMaxActiveLow = false;
 
 // User azimuth: signed degrees, 0 = north, ±270 travel window (540° total).
+// Enforced as a hard stop on all motor motion (no physical az endstops).
 static constexpr float kAzUserMinDeg = -270.0f;
 static constexpr float kAzUserMaxDeg = 270.0f;
 static constexpr float kElUserMinDeg = 0.0f;
@@ -117,6 +118,11 @@ static constexpr float kAccelElDegPerSec2Default = 30.0f;
 static constexpr float kHomeSpeedAzDegPerSecDefault = 4.0f;
 static constexpr float kHomeSpeedElDegPerSecDefault = 3.0f;
 static constexpr float kTestJogDegDefault = 5.0f;
+// One full turn to untwist coax. Ignores the ±270 travel limit; software az follows the motor.
+static constexpr float kAzForceUnwindDeg = 360.0f;
+// Manual az override may go well past ±270 to fix a multi-turn wrap mismatch.
+static constexpr float kAzOverrideMinDeg = -1440.0f;
+static constexpr float kAzOverrideMaxDeg = 1440.0f;
 
 static constexpr uint32_t kControlPeriodMs = 20;
 static constexpr float kAngleEpsilonDeg = 0.25f;
@@ -142,6 +148,7 @@ static constexpr bool kElDirInvertDefault = false;
 
 // StallGuard threshold 0 = disabled. On TMC2209, higher SGTHRS = more sensitive (0–255).
 // Start low (~10–40) and increase until real stalls trip; then back off slightly.
+// StallGuard is not polled during home/cal (home speeds make SG_RESULT unusable).
 static constexpr int kStallGuardThAzDefault = 0;
 static constexpr int kStallGuardThElDefault = 0;
 // DIAG pins are optional. ESP32 GPIO34/35 float if unwired and would false-trigger.

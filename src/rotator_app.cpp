@@ -46,6 +46,9 @@ static int g_manual_el_jog_dir = 0;
 static bool g_pending_post_home = false;       // waiting for az reed home
 static bool g_pending_after_el_home = false;  // waiting for el min home, then optional move
 static float g_pending_post_home_el = 0.0f;
+static bool g_az_unwind_pending = false;
+static bool g_az_unwind_seen_run = false;
+static bool g_az_limit_logged = false;
 
 static portMUX_TYPE g_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static float g_cfg_az_steps_per_deg = kAzStepsPerDegDefault;
@@ -195,8 +198,16 @@ static void pushMotionConfig() {
 
 static void applyTarget(float az, float el, bool allow_zero_rezero) {
   if (g_estop) return;
-  az = clampAz(az);
+  // Absolute gotos: 300° is the same heading as −60°. Fold into ±270 and move
+  // linearly in the window (from +270 that is the long way left). Do not clamp
+  // 300→270 and sit still, and do not drive past +270.
+  const float az_in = az;
+  az = azFoldToUserWindow(az, kAzUserMinDeg, kAzUserMaxDeg);
   el = clampEl(el);
+  if (fabsf(az - az_in) > 0.05f) {
+    logbuf::printf("target az folded %.2f → %.2f (stay in ±270)\n", static_cast<double>(az_in),
+                   static_cast<double>(az));
+  }
 
   bool rezero_on_00 = false;
   if (allow_zero_rezero) {
@@ -256,8 +267,50 @@ static void cmdStopNoReply() {
   g_move_speed = 0;
   g_pending_post_home = false;
   g_pending_after_el_home = false;
+  g_az_unwind_pending = false;
+  g_az_unwind_seen_run = false;
   home::abort();
   steppers::stop();
+}
+
+static bool startAzForceUnwind(int dirSign) {
+  if (g_estop || home::busy() || steppers::isRunning() || g_az_unwind_pending) return false;
+
+  const int sign = dirSign >= 0 ? 1 : -1;
+  const float az_now = steppers::userAzDeg();
+  const float az_after = az_now + static_cast<float>(sign) * kAzForceUnwindDeg;
+
+  g_has_target = false;
+  g_move_dir = 0;
+  g_stopped = false;
+  g_manual_el_cal_active = false;
+  g_manual_el_jog_dir = 0;
+  steppers::clearStall();
+  steppers::setDriversEnabled(true);
+  steppers::testJogRelative(true, sign, kAzForceUnwindDeg, true);
+  g_az_unwind_seen_run = false;
+  g_az_unwind_pending = true;
+  logbuf::printf("force unwind: az %.2f → %.2f (motor + NVS follow)\n", static_cast<double>(az_now),
+                 static_cast<double>(az_after));
+  return true;
+}
+
+// Software-only wrap correction (no motor move). Always allowed so a 2-turn
+// error (−720) can be walked back (−720 → −360 → 0). E-stop does not block this.
+static bool startAzWrapShift(int dirSign) {
+  if (home::busy() || steppers::isRunning() || g_az_unwind_pending) return false;
+
+  const int sign = dirSign >= 0 ? 1 : -1;
+  const float az_now = steppers::userAzDeg();
+  const float az_after = az_now + static_cast<float>(sign) * kAzForceUnwindDeg;
+
+  steppers::setUserAzDeg(az_after);
+  persistAzPosNow();
+  g_prev_user_az_for_zero = steppers::userAzDeg();
+  home::setHomed(false);
+  logbuf::printf("az wrap shift: %.2f → %.2f (NVS saved, no move)\n", static_cast<double>(az_now),
+                 static_cast<double>(az_after));
+  return true;
 }
 
 static void engageEstop() {
@@ -455,35 +508,90 @@ static void controlTask(void* /*param*/) {
       }
     }
 
-    steppers::pollStall();
-    if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) g_manual_el_jog_dir = 0;
-    if (steppers::stalled()) {
-      g_has_target = false;
-      g_move_dir = 0;
-      g_stopped = true;
+    // Software az travel window (−270…+270). Force-unwind is the only exception.
+    if (!g_az_unwind_pending) {
+      const bool at_min = steppers::azAtMin();
+      const bool at_max = steppers::azAtMax();
+      const bool out_left = at_min && steppers::azMovingLeft();
+      const bool out_right = at_max && steppers::azMovingRight();
+      if (out_left || out_right) {
+        steppers::forceStopAz();
+        if (g_has_target) {
+          g_has_target = false;
+          g_stopped = true;
+        }
+        if (out_left) g_move_dir &= ~(kMoveLeft | kMoveUpLeft | kMoveDownLeft);
+        if (out_right) g_move_dir &= ~(kMoveRight | kMoveUpRight | kMoveDownRight);
+        if (g_move_dir == 0) g_stopped = true;
+        if (!g_az_limit_logged) {
+          g_az_limit_logged = true;
+          logbuf::printf("az travel limit: stopped at %.2f (%s)\n",
+                         static_cast<double>(steppers::userAzDeg()), out_left ? "min" : "max");
+        }
+      } else if (!at_min && !at_max) {
+        g_az_limit_logged = false;
+      }
+    }
+
+    // StallGuard is ignored during home/cal: at home speeds SG_RESULT is often
+    // near zero even unloaded, so any SGTHRS>0 false-trips and used to either
+    // creep (restart) or abort every attempt. Reed / el endstops cover homing.
+    if (!home::busy()) {
+      steppers::pollStall();
+      if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) g_manual_el_jog_dir = 0;
+      if (steppers::stalled()) {
+        g_has_target = false;
+        g_move_dir = 0;
+        g_stopped = true;
+        if (g_az_unwind_pending) {
+          g_az_unwind_pending = false;
+          g_az_unwind_seen_run = false;
+          persistAzPosNow();
+          g_prev_user_az_for_zero = steppers::userAzDeg();
+          logbuf::printf("force unwind aborted (stall) — az left at %.2f\n",
+                         static_cast<double>(steppers::userAzDeg()));
+        }
+      }
+    } else if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) {
+      g_manual_el_jog_dir = 0;
+    }
+
+    if (g_az_unwind_pending) {
+      if (!g_az_unwind_seen_run) {
+        if (steppers::azRunning()) g_az_unwind_seen_run = true;
+      } else if (!steppers::azRunning()) {
+        // Keep software az synced to the motor (±360); may be outside ±270 after recovery.
+        persistAzPosNow();
+        g_az_unwind_pending = false;
+        g_az_unwind_seen_run = false;
+        g_stopped = true;
+        g_prev_user_az_for_zero = steppers::userAzDeg();
+        logbuf::printf("force unwind complete: az now %.2f (NVS saved)\n",
+                       static_cast<double>(steppers::userAzDeg()));
+      }
     }
 
     if (!home::busy()) {
       if (g_move_dir != 0) {
         float scale = static_cast<float>(g_move_speed) / 100.0f;
         if (scale < 0.05f) scale = 0.05f;
-        if (g_move_dir & kMoveDown && limits::elMinActive()) {
-          // Block commanding further down.
-          int dir = g_move_dir & ~(kMoveDown | kMoveDownLeft | kMoveDownRight);
-          if (dir == 0) {
-            steppers::stop();
-          } else {
-            steppers::startJog(dir, scale);
-          }
-        } else if (g_move_dir & kMoveUp && limits::elMaxActive()) {
-          int dir = g_move_dir & ~(kMoveUp | kMoveUpLeft | kMoveUpRight);
-          if (dir == 0) {
-            steppers::stop();
-          } else {
-            steppers::startJog(dir, scale);
-          }
+        int dir = g_move_dir;
+        if (dir & kMoveDown && limits::elMinActive()) {
+          dir &= ~(kMoveDown | kMoveDownLeft | kMoveDownRight);
+        }
+        if (dir & kMoveUp && limits::elMaxActive()) {
+          dir &= ~(kMoveUp | kMoveUpLeft | kMoveUpRight);
+        }
+        if ((dir & (kMoveLeft | kMoveUpLeft | kMoveDownLeft)) && steppers::azAtMin()) {
+          dir &= ~(kMoveLeft | kMoveUpLeft | kMoveDownLeft);
+        }
+        if ((dir & (kMoveRight | kMoveUpRight | kMoveDownRight)) && steppers::azAtMax()) {
+          dir &= ~(kMoveRight | kMoveUpRight | kMoveDownRight);
+        }
+        if (dir == 0) {
+          steppers::stop();
         } else {
-          steppers::startJog(g_move_dir, scale);
+          steppers::startJog(dir, scale);
         }
       } else if (g_has_target) {
         const float az = steppers::userAzDeg();
@@ -906,7 +1014,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       "{\"ok\":true,\"az\":%.3f,\"el\":%.3f,\"target_az\":%.3f,\"target_el\":%.3f,\"has_target\":%s,"
       "\"stopped\":%s,\"estop\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"home_phase\":\"%s\","
       "\"home_error\":\"%s\",\"running\":%s,\"stalled\":%s,\"az_stalled\":%s,\"el_stalled\":%s,"
-      "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,"
+      "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,\"az_at_min\":%s,\"az_at_max\":%s,"
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
       "\"az_steps_per_deg\":%.3f,\"el_steps_per_deg\":%.3f,\"az_north_offset_deg\":%.2f,"
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
@@ -922,7 +1030,8 @@ static void fillStatusJson(char* buf, size_t cap) {
       steppers::isRunning() ? "true" : "false", steppers::stalled() ? "true" : "false",
       steppers::azStalled() ? "true" : "false", steppers::elStalled() ? "true" : "false",
       limits::reedActive() ? "true" : "false", limits::elMinActive() ? "true" : "false",
-      limits::elMaxActive() ? "true" : "false", static_cast<double>(paz), static_cast<double>(pel),
+      limits::elMaxActive() ? "true" : "false", steppers::azAtMin() ? "true" : "false",
+      steppers::azAtMax() ? "true" : "false", static_cast<double>(paz), static_cast<double>(pel),
       static_cast<double>(az_spd), static_cast<double>(el_spd), static_cast<double>(north),
       static_cast<double>(vmax_az), static_cast<double>(vmax_el), static_cast<double>(accel_az),
       static_cast<double>(accel_el), static_cast<double>(home_az), static_cast<double>(home_el),
@@ -1099,6 +1208,9 @@ static void httpHandleClient(WiFiClient& client) {
     uint16_t irun = g_cfg_irun_ma, ihold = g_cfg_ihold_ma;
     portEXIT_CRITICAL(&g_cfg_mux);
 
+    bool set_user_az = false;
+    float user_az_override = 0.0f;
+
     if (!needF("\"az_steps_per_deg\"", az_spd, 0.1f, 100000.f) ||
         !needF("\"el_steps_per_deg\"", el_spd, 0.1f, 100000.f) ||
         !needF("\"az_north_offset_deg\"", north, -360.f, 360.f) ||
@@ -1111,6 +1223,18 @@ static void httpHandleClient(WiFiClient& client) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
                       "{\"ok\":false,\"error\":\"bad_value\"}\n");
       return;
+    }
+
+    if (jsonKeyPresent(body, "\"user_az_deg\"")) {
+      float v = 0;
+      if (!parseJsonNumber(body, "\"user_az_deg\"", v) || v < kAzOverrideMinDeg || v > kAzOverrideMaxDeg) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_user_az\"}\n");
+        return;
+      }
+      user_az_override = v;
+      set_user_az = true;
+      any = true;
     }
 
     bool found = false;
@@ -1186,6 +1310,14 @@ static void httpHandleClient(WiFiClient& client) {
       return;
     }
 
+    if (set_user_az) {
+      if (home::busy() || steppers::isRunning() || g_az_unwind_pending) {
+        httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"busy\"}\n");
+        return;
+      }
+    }
+
     portENTER_CRITICAL(&g_cfg_mux);
     g_cfg_az_steps_per_deg = az_spd;
     g_cfg_el_steps_per_deg = el_spd;
@@ -1209,6 +1341,17 @@ static void httpHandleClient(WiFiClient& client) {
     portEXIT_CRITICAL(&g_cfg_mux);
     pushMotionConfig();
     persistCfgToPrefs();
+
+    if (set_user_az) {
+      // Apply after north offset / steps-per-deg so conversion uses the new config.
+      steppers::setUserAzDeg(user_az_override);
+      persistAzPosNow();
+      g_prev_user_az_for_zero = steppers::userAzDeg();
+      home::setHomed(false);
+      logbuf::printf("az override: user az set to %.2f (NVS saved)\n",
+                     static_cast<double>(steppers::userAzDeg()));
+    }
+
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
     return;
   }
@@ -1470,6 +1613,45 @@ static void httpHandleClient(WiFiClient& client) {
     return;
   }
 
+  if (method == "POST" && path == "/api/az/unwind") {
+    if (g_estop) {
+      httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"estop\"}\n");
+      return;
+    }
+    String body = httpReadBody(client, contentLength);
+    float dirf = 0;
+    if (!parseJsonNumber(body, "\"dir\"", dirf) || dirf == 0.0f) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (!startAzForceUnwind(dirf >= 0 ? 1 : -1)) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"busy\"}\n");
+      return;
+    }
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/az/wrap") {
+    String body = httpReadBody(client, contentLength);
+    float dirf = 0;
+    if (!parseJsonNumber(body, "\"dir\"", dirf) || dirf == 0.0f) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (!startAzWrapShift(dirf >= 0 ? 1 : -1)) {
+      httpWriteSimple(client, "409 Conflict", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"busy\"}\n");
+      return;
+    }
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
   if (method == "POST" && (path == "/api/step" || path == "/api/goto" || path == "/api/park")) {
     if (g_estop) {
       httpWriteSimple(client, "423 Locked", "application/json; charset=utf-8",
@@ -1515,7 +1697,7 @@ static void httpHandleClient(WiFiClient& client) {
     if (step != 1.0f && step != 5.0f && step != 10.0f) step = 1.0f;
     float az = steppers::userAzDeg();
     float el = steppers::userElDeg();
-    if (axisAz) az += (dirf > 0 ? step : -step);
+    if (axisAz) az = clampAz(az + (dirf > 0 ? step : -step));
     else el += (dirf > 0 ? step : -step);
     applyTarget(az, el);
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");

@@ -54,7 +54,7 @@ Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2).
 
 ## Position model
 
-- **Azimuth:** signed **−270°…+270°**, **0° = north** (center of 540° travel).
+- **Azimuth:** signed **−270°…+270°**, **0° = north** (center of 540° travel). There is no physical az endstop; jog/home/step hard-stop at the edges. Absolute goto (Hamlib `P` / `/api/goto`) folds out-of-window targets by ±360° (e.g. 300° → −60°) and moves linearly in the window — from +270 that is the long way around, not past +270. Manual force-unwind (±360°) is the only motion allowed past the window.
 - Reed (approach from the left) is mechanical index zero. NVS `az_north_offset_deg` is degrees rotated **right** from reed to north.
 - **Elevation:** **0°…90°**. Homed on the min switch; max switch aborts upward motion.
 - Az step count is saved to NVS every **10 s if changed**, and immediately when user az **crosses 0°**. Elevation is not persisted.
@@ -89,6 +89,8 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/cal/az` | Calibrate azimuth steps per degree from one az revolution |
 | POST | `/api/el/zero` | Seek the elevation-min endstop and set it to 0° |
 | POST | `/api/cal/el/manual/start` `/jog` `/capture90` | Manual 0°→90° elevation calibration workflow |
+| POST | `/api/az/unwind` | `{dir:±1}` motor ±360° coax unwrap; ignores ±270 limit; software az follows |
+| POST | `/api/az/wrap` | `{dir:±1}` software-only ±360° wrap correction (no move; always allowed if idle) |
 | POST | `/api/test/jog` | `{axis,dir}` ~5° direction test |
 | POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
 | POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |
@@ -97,6 +99,8 @@ rotctl -m 2 -r <device_ip>[:4533]
 ## NVS (`rotcfg`)
 
 Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`.
+
+`POST /api/config` accepts `user_az_deg` (−1440…1440) to override the current software azimuth without moving (writes `az_pos`). The web UI exposes this via **Set az**, not the normal config Save.
 
 ## Key source files
 

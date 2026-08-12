@@ -85,6 +85,8 @@ static const char kIndexHtml[] = R"HTML(
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
         <div class="pill" title="Azimuth reed switch"><span id="limReed" class="lim"></span><span class="muted">Reed</span></div>
+        <div class="pill" title="Azimuth −270° software travel limit"><span id="limAzMin" class="lim"></span><span class="muted">Az −270</span></div>
+        <div class="pill" title="Azimuth +270° software travel limit"><span id="limAzMax" class="lim"></span><span class="muted">Az +270</span></div>
         <div class="pill" title="Elevation min (0°) endstop"><span id="limElMin" class="lim"></span><span class="muted">El min</span></div>
         <div class="pill" title="Elevation max (90°) endstop"><span id="limElMax" class="lim"></span><span class="muted">El max</span></div>
         <div class="pill"><span class="muted">E-Stop</span>&nbsp;<strong id="estopState">UNKNOWN</strong></div>
@@ -178,14 +180,21 @@ static const char kIndexHtml[] = R"HTML(
         <div><div class="muted">Home speed az (deg/s)</div><input id="cfgHomeAz" type="number" step="0.1" /></div>
         <div><div class="muted">Home speed el (deg/s)</div><input id="cfgHomeEl" type="number" step="0.1" /></div>
         <div><div class="muted">Az north offset (deg right of reed)</div><input id="cfgNorth" type="number" step="0.1" /></div>
+        <div>
+          <div class="muted">Current azimuth (deg, no move — wrap recovery)</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="cfgUserAz" type="number" step="0.1" min="-1440" max="1440" style="flex:1" />
+            <button id="cfgSetAzBtn" class="btn" type="button">Set az</button>
+          </div>
+        </div>
         <div><div class="muted">Park elevation (after az reed + el min home)</div>
           <input id="cfgParkAz" type="hidden" />
           <input id="cfgParkEl" type="number" step="0.1" />
         </div>
         <div><div class="muted">Az steps/deg</div><input id="cfgAzSpd" type="number" step="0.001" /></div>
         <div><div class="muted">El steps/deg</div><input id="cfgElSpd" type="number" step="0.001" /></div>
-        <div><div class="muted">StallGuard az (0=off)</div><input id="cfgSgAz" type="number" step="1" min="0" max="255" /></div>
-        <div><div class="muted">StallGuard el (0=off)</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
+        <div><div class="muted">StallGuard az (0=off; ignored while homing)</div><input id="cfgSgAz" type="number" step="1" min="0" max="255" /></div>
+        <div><div class="muted">StallGuard el (0=off; ignored while homing)</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
         <div><div class="muted">Run current (mA)</div><input id="cfgIrun" type="number" step="10" /></div>
         <div><div class="muted">Hold current (mA)</div><input id="cfgIhold" type="number" step="10" /></div>
       </div>
@@ -221,6 +230,18 @@ static const char kIndexHtml[] = R"HTML(
           <button id="testAzPlus" class="btn">Test Az +</button>
           <button id="testElMinus" class="btn">Test El −</button>
           <button id="testElPlus" class="btn">Test El +</button>
+        </div>
+      </div>
+      <div style="margin-top:12px">
+        <div class="muted" style="margin-bottom:6px">
+          Coax wrap: motor unwind turns ±360° and ignores the ±270 travel limit (az follows the motor).
+          Software shift changes the reading ±360° with no move (e.g. −318→+42).
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">
+          <button id="unwindAzMinus" class="btn">Unwind motor −360°</button>
+          <button id="unwindAzPlus" class="btn">Unwind motor +360°</button>
+          <button id="wrapAzMinus" class="btn">Shift az −360° (no move)</button>
+          <button id="wrapAzPlus" class="btn">Shift az +360° (no move)</button>
         </div>
       </div>
       <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line)">
@@ -290,7 +311,7 @@ drawRings();
 function setMotionDisabled(estop) {
   ["gotoBtn","parkBtn","upBtn","downBtn","leftBtn","rightBtn","homeBtn","calAzBtn","zeroAzBtn","zeroElBtn",
    "manualElCalStart","manualElCalDown","manualElCalUp","manualElCalCapture",
-   "testAzMinus","testAzPlus","testElMinus","testElPlus"].forEach(id => {
+   "testAzMinus","testAzPlus","testElMinus","testElPlus","unwindAzMinus","unwindAzPlus","wrapAzMinus","wrapAzPlus"].forEach(id => {
     const el = $(id); if (el) el.disabled = !!estop;
   });
 }
@@ -322,6 +343,7 @@ function fillCfg(s) {
   if ($("cfgHomeAz")) $("cfgHomeAz").value = s.home_speed_az;
   if ($("cfgHomeEl")) $("cfgHomeEl").value = s.home_speed_el;
   if ($("cfgNorth")) $("cfgNorth").value = s.az_north_offset_deg;
+  if ($("cfgUserAz")) $("cfgUserAz").value = (s.az ?? 0).toFixed(2);
   if ($("cfgParkAz")) $("cfgParkAz").value = s.park_az_deg;
   if ($("cfgParkEl")) $("cfgParkEl").value = s.park_el_deg;
   if ($("cfgAzSpd")) $("cfgAzSpd").value = s.az_steps_per_deg;
@@ -355,6 +377,8 @@ async function pollStatus() {
     $("estopState").textContent = s.estop ? "ENGAGED" : "OFF";
     setMotionDisabled(!!s.estop);
     $("limReed").className = "lim" + (s.reed ? " on" : "");
+    $("limAzMin").className = "lim" + (s.az_at_min ? " on" : "");
+    $("limAzMax").className = "lim" + (s.az_at_max ? " on" : "");
     $("limElMin").className = "lim" + (s.el_min ? " on" : "");
     $("limElMax").className = "lim" + (s.el_max ? " on" : "");
     $("homeInfo").textContent = s.homed ? "homed" : ("home:" + (s.home_phase || "?"));
@@ -473,6 +497,26 @@ $("testAzMinus").onclick = () => post("/api/test/jog", {axis:"az", dir:-1});
 $("testAzPlus").onclick = () => post("/api/test/jog", {axis:"az", dir:1});
 $("testElMinus").onclick = () => post("/api/test/jog", {axis:"el", dir:-1});
 $("testElPlus").onclick = () => post("/api/test/jog", {axis:"el", dir:1});
+$("unwindAzMinus").onclick = () => {
+  if (confirm("Rotate motor −360° to unwind coax (ignores ±270 limit)? Software az follows and is saved.")) {
+    post("/api/az/unwind", {dir:-1});
+  }
+};
+$("unwindAzPlus").onclick = () => {
+  if (confirm("Rotate motor +360° to unwind coax (ignores ±270 limit)? Software az follows and is saved.")) {
+    post("/api/az/unwind", {dir:1});
+  }
+};
+$("wrapAzMinus").onclick = () => {
+  if (confirm("Subtract 360° from the software azimuth only (no motor move)?")) {
+    post("/api/az/wrap", {dir:-1});
+  }
+};
+$("wrapAzPlus").onclick = () => {
+  if (confirm("Add 360° to the software azimuth only (no motor move)?")) {
+    post("/api/az/wrap", {dir:1});
+  }
+};
 $("testDriversBtn").onclick = async () => {
   const r = await post("/api/drivers/test");
   const s = await r.json();
@@ -554,6 +598,12 @@ $("cfgSaveBtn").onclick = async () => {
     az_dir_invert: $("cfgAzInv").checked,
     el_dir_invert: $("cfgElInv").checked
   });
+};
+$("cfgSetAzBtn").onclick = async () => {
+  const wantAz = parseFloat($("cfgUserAz").value);
+  if (Number.isNaN(wantAz)) { alert("Enter a valid azimuth"); return; }
+  if (!confirm("Set software azimuth to " + wantAz.toFixed(2) + "° without moving the motor? (saved to NVS)")) return;
+  await post("/api/config", { user_az_deg: wantAz });
 };
 
 setInterval(pollStatus, 300);

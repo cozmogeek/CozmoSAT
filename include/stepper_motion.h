@@ -53,6 +53,8 @@ float elMechDeg();
 // User az = mech − north_offset; user el = mech.
 float userAzDeg();
 float userElDeg();
+// Set software az without moving (user degrees → steps). Used for wrap recovery.
+void setUserAzDeg(float azDeg);
 
 void stop();       // decelerate to stop using configured acceleration
 void forceStop();  // immediate halt (e-stop, endstops, stall, home latch)
@@ -70,7 +72,8 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec);
 void stopJog();
 
 // Relative test move (works before home). Respects soft e-stop only via caller.
-void testJogRelative(bool axisAz, int dirSign, float deg);
+// ignoreAzTravelLimit: force-unwind only — all other az moves stay in ±270.
+void testJogRelative(bool axisAz, int dirSign, float deg, bool ignoreAzTravelLimit = false);
 
 // Poll StallGuard / DIAG while moving; returns true if a stall latched.
 bool pollStall();
@@ -80,5 +83,11 @@ bool azStalled();
 bool elStalled();
 
 void forceStopOnElMax();
+void forceStopAz();
+
+bool azAtMin();
+bool azAtMax();
+bool azMovingLeft();
+bool azMovingRight();
 
 }  // namespace steppers
