@@ -84,6 +84,8 @@ static bool startAzRezeroThenEl(float elDeg, const char* reason);
 static bool startParkSequence();
 static void cmdStopNoReply();
 static void maybeSaveAzPos(bool forceZeroCross);
+// Drop park/home/cal so a new goto or jog can take over immediately.
+static void cancelHomeForNewCommand(const char* reason);
 
 static float clampAz(float az) { return azClampUser(az, kAzUserMinDeg, kAzUserMaxDeg); }
 static float clampEl(float el) { return elClampUser(el, kElUserMinDeg, kElUserMaxDeg); }
@@ -196,6 +198,18 @@ static void pushMotionConfig() {
   steppers::applyConfig(cfg);
 }
 
+static void cancelHomeForNewCommand(const char* reason) {
+  const bool was_home =
+      home::busy() || g_pending_post_home || g_pending_after_el_home || g_manual_el_cal_active;
+  if (!was_home) return;
+  g_pending_post_home = false;
+  g_pending_after_el_home = false;
+  g_manual_el_cal_active = false;
+  g_manual_el_jog_dir = 0;
+  home::abort();
+  logbuf::printf("home/park cancelled for %s\n", reason ? reason : "new command");
+}
+
 static void applyTarget(float az, float el, bool allow_zero_rezero) {
   if (g_estop) return;
   // Absolute gotos: 300° is the same heading as −60°. Fold into ±270 and move
@@ -209,6 +223,9 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
                    static_cast<double>(az));
   }
 
+  // Park/home fighting a satellite track was wrapping coax; new pose wins.
+  cancelHomeForNewCommand("goto");
+
   bool rezero_on_00 = false;
   if (allow_zero_rezero) {
     portENTER_CRITICAL(&g_cfg_mux);
@@ -217,7 +234,6 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
   }
   if (rezero_on_00 && fabsf(az) <= kAngleEpsilonDeg && fabsf(el) <= kAngleEpsilonDeg) {
     if (startAzRezeroThenEl(el, "goto 0,0")) return;
-    // If home is busy, fall through to a normal calculated move.
   }
 
   g_target_az = az;
@@ -749,10 +765,13 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       }
       if (speed >= 0) g_last_move_speed = speed;
       const int use_spd = (speed < 0) ? g_last_move_speed : speed;
+      cancelHomeForNewCommand("move");
       g_has_target = false;
       g_stopped = false;
       g_move_dir = dir;
       g_move_speed = use_spd;
+      steppers::clearStall();
+      steppers::setDriversEnabled(true);
       sendRprt(client, kRigOk);
       return;
     }
@@ -807,10 +826,13 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       }
       if (speed >= 0) g_last_move_speed = speed;
       const int use_spd = (speed < 0) ? g_last_move_speed : speed;
+      cancelHomeForNewCommand("move");
       g_has_target = false;
       g_stopped = false;
       g_move_dir = dir;
       g_move_speed = use_spd;
+      steppers::clearStall();
+      steppers::setDriversEnabled(true);
       sendRprt(client, kRigOk);
       break;
     }
