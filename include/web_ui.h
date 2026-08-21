@@ -92,6 +92,9 @@ static const char kIndexHtml[] = R"HTML(
         <div class="pill"><span class="muted">E-Stop</span>&nbsp;<strong id="estopState">UNKNOWN</strong></div>
         <button id="estopBtn" class="estop" title="Engage E-Stop">STOP</button>
         <button id="estopRelease" class="btn">Release</button>
+        <div class="pill" title="When locked, Hamlib/rotctl motion is NACKed; web UI still works"><span class="muted">Remote</span>&nbsp;<strong id="remoteLockState">—</strong></div>
+        <button id="remoteLockBtn" class="btn" title="Block rotctl motion (web UI stays usable)">Lock remote</button>
+        <button id="remoteUnlockBtn" class="btn" title="Allow rotctl motion again">Unlock</button>
         <button id="cfgToggleBtn" type="button" class="btn icon" title="Config">⚙</button>
       </div>
     </div>
@@ -375,6 +378,8 @@ async function pollStatus() {
     $("azVal").textContent = (s.az ?? 0).toFixed(2);
     $("elVal").textContent = (s.el ?? 0).toFixed(2);
     $("estopState").textContent = s.estop ? "ENGAGED" : "OFF";
+    $("remoteLockState").textContent = s.remote_lock ? "LOCKED" : "OPEN";
+    $("remoteLockState").style.color = s.remote_lock ? "var(--danger)" : "";
     setMotionDisabled(!!s.estop);
     $("limReed").className = "lim" + (s.reed ? " on" : "");
     $("limAzMin").className = "lim" + (s.az_at_min ? " on" : "");
@@ -447,6 +452,8 @@ $("leftBtn").onclick = () => step("az", -1);
 $("rightBtn").onclick = () => step("az", 1);
 $("estopBtn").onclick = () => post("/api/estop/on");
 $("estopRelease").onclick = () => post("/api/estop/off");
+$("remoteLockBtn").onclick = () => post("/api/remote/lock");
+$("remoteUnlockBtn").onclick = () => post("/api/remote/unlock");
 $("homeBtn").onclick = () => post("/api/home");
 $("calAzBtn").onclick = () => post("/api/cal/az");
 $("zeroAzBtn").onclick = () => {

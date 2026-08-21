@@ -75,6 +75,8 @@ rotctl -m 2 -r <device_ip>[:4533]
 
 `\dump_state` advertises az **−270…270** and el **0…90**.
 
+When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`), motion commands (`P`/`M`/`K` and long forms) return `RPRT -11`. Position/info/stop still work.
+
 ## HTTP API (LAN; no auth)
 
 | Method | Path | Purpose |
@@ -95,6 +97,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 | POST | `/api/drivers/test` | Non-moving UART/power self-test for each TMC2209 |
 | POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |
 | POST | `/api/estop/on` `/api/estop/off` | Soft e-stop (disables drivers) |
+| POST | `/api/remote/lock` `/api/remote/unlock` | Block rotctl motion (`RPRT -11`); web UI still works |
 
 ## NVS (`rotcfg`)
 

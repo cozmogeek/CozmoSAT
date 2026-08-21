@@ -38,6 +38,7 @@ static float g_target_el = 0.0f;
 static bool g_has_target = false;
 static bool g_stopped = true;
 static volatile bool g_estop = false;
+static volatile bool g_remote_lock = false;  // block rotctl motion; web UI still allowed
 static int g_move_dir = 0;
 static int g_move_speed = 50;
 static int g_last_move_speed = 50;
@@ -334,6 +335,25 @@ static void engageEstop() {
   cmdStopNoReply();
   steppers::setDriversEnabled(false);
   logbuf::println("E-STOP engaged");
+}
+
+static void setRemoteLock(bool locked) {
+  g_remote_lock = locked;
+  if (locked) {
+    // Stop any in-flight remote slew so local UI can take over cleanly.
+    cmdStopNoReply();
+    logbuf::println("remote lock: rotctl motion blocked");
+  } else {
+    logbuf::println("remote lock: rotctl motion allowed");
+  }
+}
+
+// True for rotctl commands that would move or park the rotator.
+static bool isRotctlMotionCommand(char sc, const String& longName) {
+  if (sc == '\\') {
+    return longName == "set_pos" || longName == "move" || longName == "park";
+  }
+  return sc == 'P' || sc == 'M' || sc == 'K';
 }
 
 static bool g_wifi_connected = false;
@@ -738,6 +758,11 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
     name.trim();
     name.toLowerCase();
 
+    if (g_remote_lock && isRotctlMotionCommand(sc, name)) {
+      sendRprt(client, kRigEnavail);
+      return;
+    }
+
     if (name == "set_pos") {
       float az, el;
       if (!parseTwoFloats(rest, az, el)) {
@@ -791,6 +816,11 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
       client.printf("%s\n", kRotctlGetInfoModel);
       return;
     }
+    sendRprt(client, kRigEnavail);
+    return;
+  }
+
+  if (g_remote_lock && isRotctlMotionCommand(sc, String())) {
     sendRprt(client, kRigEnavail);
     return;
   }
@@ -1034,7 +1064,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   snprintf(
       buf, cap,
       "{\"ok\":true,\"az\":%.3f,\"el\":%.3f,\"target_az\":%.3f,\"target_el\":%.3f,\"has_target\":%s,"
-      "\"stopped\":%s,\"estop\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"home_phase\":\"%s\","
+      "\"stopped\":%s,\"estop\":%s,\"remote_lock\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"home_phase\":\"%s\","
       "\"home_error\":\"%s\",\"running\":%s,\"stalled\":%s,\"az_stalled\":%s,\"el_stalled\":%s,"
       "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,\"az_at_min\":%s,\"az_at_max\":%s,"
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
@@ -1047,7 +1077,8 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"tmc_el_ok\":%s,\"tmc_el_status\":\"%s\",\"tmc_el_code\":%u,\"tmc_el_version\":%u,\"tmc_el_ifcnt\":%u}\n",
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
       static_cast<double>(g_target_az), static_cast<double>(g_target_el), g_has_target ? "true" : "false",
-      g_stopped ? "true" : "false", g_estop ? "true" : "false", home::isHomed() ? "true" : "false",
+      g_stopped ? "true" : "false", g_estop ? "true" : "false", g_remote_lock ? "true" : "false",
+      home::isHomed() ? "true" : "false",
       home_boot ? "true" : "false", rezero_00 ? "true" : "false", home::phaseName(), home::lastError(),
       steppers::isRunning() ? "true" : "false", steppers::stalled() ? "true" : "false",
       steppers::azStalled() ? "true" : "false", steppers::elStalled() ? "true" : "false",
@@ -1386,6 +1417,18 @@ static void httpHandleClient(WiFiClient& client) {
   if (method == "POST" && path == "/api/estop/off") {
     g_estop = false;
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true,\"estop\":false}\n");
+    return;
+  }
+  if (method == "POST" && path == "/api/remote/lock") {
+    setRemoteLock(true);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"remote_lock\":true}\n");
+    return;
+  }
+  if (method == "POST" && path == "/api/remote/unlock") {
+    setRemoteLock(false);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"remote_lock\":false}\n");
     return;
   }
   if (method == "POST" && path == "/api/stop") {
