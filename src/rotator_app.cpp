@@ -91,6 +91,21 @@ static void cancelHomeForNewCommand(const char* reason);
 static float clampAz(float az) { return azClampUser(az, kAzUserMinDeg, kAzUserMaxDeg); }
 static float clampEl(float el) { return elClampUser(el, kElUserMinDeg, kElUserMaxDeg); }
 
+// Match limits_home elHomeSpeedDegS(): use home speed (and slow crawl near 0) for gotos to ~0°.
+static float elGotoSpeedCapDegS(float target_el_deg) {
+  if (target_el_deg > kElHomeSlowApproachDeg) return 0.0f;
+  float home_el = kHomeSpeedElDegPerSecDefault;
+  portENTER_CRITICAL(&g_cfg_mux);
+  home_el = g_cfg_home_speed_el;
+  portEXIT_CRITICAL(&g_cfg_mux);
+  if (home_el < 0.1f) home_el = kHomeSpeedElDegPerSecDefault;
+  const float cur = steppers::userElDeg();
+  if (cur <= kElHomeSlowApproachDeg) {
+    return fmaxf(0.1f, home_el * kHomeSlowSpeedScale);
+  }
+  return home_el;
+}
+
 static void loadCfgFromPrefs() {
   Preferences prefs;
   if (!prefs.begin(kPrefNamespace, true)) {
@@ -244,7 +259,7 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
   g_move_dir = 0;
   steppers::clearStall();
   steppers::setDriversEnabled(true);
-  steppers::moveToUser(az, el);
+  steppers::moveToUser(az, el, elGotoSpeedCapDegS(el));
   logbuf::printf("target az=%.2f el=%.2f\n", static_cast<double>(az), static_cast<double>(el));
 }
 
@@ -534,11 +549,27 @@ static void controlTask(void* /*param*/) {
     }
 
     if (limits::elMinActive()) {
-      if (g_manual_el_cal_active && g_manual_el_jog_dir < 0 && steppers::elRunning()) {
-        steppers::forceStop();
+      const float el = steppers::userElDeg();
+      const home::Phase home_phase = home::phase();
+      const bool homing_down =
+          home::busy() && (home_phase == home::Phase::ElSeekMin || home_phase == home::Phase::CalElSeekMin);
+      const bool jogging_down =
+          (g_move_dir & (kMoveDown | kMoveDownLeft | kMoveDownRight)) != 0;
+      const bool targeting_down = g_has_target && g_target_el < el;
+      const bool manual_cal_down = g_manual_el_cal_active && g_manual_el_jog_dir < 0;
+      if (steppers::elRunning() && (homing_down || jogging_down || targeting_down || manual_cal_down)) {
+        steppers::forceStopOnElMin();
         steppers::setElSteps(0);
-        g_manual_el_jog_dir = 0;
-        logbuf::println("manual el cal: min endstop reached; reset to 0 deg");
+        if (g_manual_el_cal_active && manual_cal_down) {
+          g_manual_el_jog_dir = 0;
+          logbuf::println("manual el cal: min endstop reached; reset to 0 deg");
+        } else if (g_has_target && g_target_el <= kElHomeSlowApproachDeg) {
+          g_has_target = false;
+          g_stopped = true;
+          logbuf::println("el min endstop hit — stopped at 0 deg");
+        } else if (targeting_down || jogging_down) {
+          logbuf::println("el min endstop hit — stopped");
+        }
       } else if (steppers::userElDeg() < -0.5f) {
         steppers::setElSteps(0);
       }
@@ -638,7 +669,7 @@ static void controlTask(void* /*param*/) {
           g_stopped = true;
         } else if (!steppers::isRunning()) {
           // Re-issue if stopped short / interrupted.
-          steppers::moveToUser(g_target_az, g_target_el);
+          steppers::moveToUser(g_target_az, g_target_el, elGotoSpeedCapDegS(g_target_el));
         }
       }
     }

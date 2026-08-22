@@ -280,9 +280,12 @@ bool isRunning() { return azRunning() || elRunning(); }
 bool azRunning() { return g_az && g_az->isRunning(); }
 bool elRunning() { return g_el && g_el->isRunning(); }
 
-void moveToUser(float azDeg, float elDeg) {
+void moveToUser(float azDeg, float elDeg, float el_deg_per_sec_cap) {
   if (!g_drivers_enabled || !g_az || !g_el) return;
   applySpeedAccel();
+  if (el_deg_per_sec_cap > 0.05f) {
+    g_el->setSpeedInHz(degPerSecToHz(el_deg_per_sec_cap, g_cfg.el_steps_per_deg));
+  }
   float az = azClampUser(azDeg, kAzUserMinDeg, kAzUserMaxDeg);
   const float cur = userAzDeg();
   // Already outside the window: only crawl back to the nearest edge (never a 360° leap).
@@ -430,6 +433,12 @@ bool azStalled() { return g_az_stalled; }
 bool elStalled() { return g_el_stalled; }
 
 void forceStopOnElMax() {
+  if (g_el && g_el->isRunning()) {
+    g_el->forceStopAndNewPosition(g_el->getCurrentPosition());
+  }
+}
+
+void forceStopOnElMin() {
   if (g_el && g_el->isRunning()) {
     g_el->forceStopAndNewPosition(g_el->getCurrentPosition());
   }

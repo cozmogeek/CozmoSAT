@@ -56,7 +56,7 @@ Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2).
 
 - **Azimuth:** signed **−270°…+270°**, **0° = north** (center of 540° travel). There is no physical az endstop; jog/home/step hard-stop at the edges. Absolute goto (Hamlib `P` / `/api/goto`) folds out-of-window targets by ±360° (e.g. 300° → −60°) and moves linearly in the window — from +270 that is the long way around, not past +270. Manual force-unwind (±360°) is the only motion allowed past the window.
 - Reed (approach from the left) is mechanical index zero. NVS `az_north_offset_deg` is degrees rotated **right** from reed to north.
-- **Elevation:** **0°…90°**. Homed on the min switch; max switch aborts upward motion.
+- **Elevation:** **0°…90°**. Homed on the min switch; max switch aborts upward motion. Explicit home/park uses **home speed el** (default 3°/s, half that within 8° of 0°). A **goto** to ~0° uses the same capped speed; tracking gotos above 8° use **max speed el**.
 - Commanding a new az/el (Hamlib `P` / `/api/goto`) or a continuous move while park/home is running **cancels** the home sequence so tracking can take over immediately.
 
 ## Bring-up

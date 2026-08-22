@@ -63,7 +63,8 @@ bool azRunning();
 bool elRunning();
 
 // Absolute user-space targets (−270…270 / 0…90).
-void moveToUser(float azDeg, float elDeg);
+// el_deg_per_sec_cap: if > 0, cap el axis speed for this move (e.g. home speed toward 0°).
+void moveToUser(float azDeg, float elDeg, float el_deg_per_sec_cap = 0.0f);
 
 // Continuous jog: dir bits match Hamlib ROT_MOVE_* style.
 void startJog(int dirBits, float speedScale01to1);
@@ -83,6 +84,7 @@ bool azStalled();
 bool elStalled();
 
 void forceStopOnElMax();
+void forceStopOnElMin();
 void forceStopAz();
 
 bool azAtMin();
