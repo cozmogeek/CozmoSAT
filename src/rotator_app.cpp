@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <esp_system.h>
 
 #include "az_motion.h"
 #include "config.h"
@@ -75,7 +76,8 @@ static uint16_t g_cfg_ihold_ma = kTmcHoldCurrentMaDefault;
 static constexpr const char kPrefNamespace[] = "rotcfg";
 
 static int32_t g_last_saved_az_steps = 0;
-static uint32_t g_last_az_save_ms = 0;
+static int32_t g_last_saved_el_steps = 0;
+static uint32_t g_last_pose_save_ms = 0;
 static float g_prev_user_az_for_zero = 0.0f;
 
 static void persistCfgToPrefs();
@@ -84,7 +86,8 @@ static void applyTarget(float az, float el, bool allow_zero_rezero = true);
 static bool startAzRezeroThenEl(float elDeg, const char* reason);
 static bool startParkSequence();
 static void cmdStopNoReply();
-static void maybeSaveAzPos(bool forceZeroCross);
+static void persistPoseNow();
+static void maybeSavePose(bool forceZeroCross);
 // Drop park/home/cal so a new goto or jog can take over immediately.
 static void cancelHomeForNewCommand(const char* reason);
 
@@ -132,17 +135,21 @@ static void loadCfgFromPrefs() {
   g_cfg_irun_ma = static_cast<uint16_t>(prefs.getUInt("irun", kTmcRunCurrentMaDefault));
   g_cfg_ihold_ma = static_cast<uint16_t>(prefs.getUInt("ihold", kTmcHoldCurrentMaDefault));
   const int32_t az_pos = prefs.getInt("az_pos", 0);
+  const int32_t el_pos = prefs.getInt("el_pos", 0);
+  g_remote_lock = prefs.getBool("rem_lock", false);
   prefs.end();
 
   steppers::setAzSteps(az_pos);
+  steppers::setElSteps(el_pos);
   g_last_saved_az_steps = az_pos;
+  g_last_saved_el_steps = el_pos;
   g_prev_user_az_for_zero = steppers::userAzDeg();
   home::setHomed(false);
 
-  logbuf::printf("rotcfg: az_spd=%.2f el_spd=%.2f north=%.2f home_boot=%d az_pos=%ld\n",
+  logbuf::printf("rotcfg: az_spd=%.2f el_spd=%.2f north=%.2f home_boot=%d az_pos=%ld el_pos=%ld rem_lock=%d\n",
                  static_cast<double>(g_cfg_az_steps_per_deg), static_cast<double>(g_cfg_el_steps_per_deg),
                  static_cast<double>(g_cfg_az_north_offset_deg), g_cfg_home_on_boot ? 1 : 0,
-                 static_cast<long>(az_pos));
+                 static_cast<long>(az_pos), static_cast<long>(el_pos), g_remote_lock ? 1 : 0);
 }
 
 static void persistCfgToPrefs() {
@@ -170,28 +177,33 @@ static void persistCfgToPrefs() {
   prefs.end();
 }
 
-static void persistAzPosNow() {
+static void persistPoseNow() {
   const int32_t az = steppers::azSteps();
+  const int32_t el = steppers::elSteps();
   Preferences prefs;
   if (!prefs.begin(kPrefNamespace, false)) return;
   prefs.putInt("az_pos", az);
+  prefs.putInt("el_pos", el);
   prefs.end();
   g_last_saved_az_steps = az;
-  g_last_az_save_ms = millis();
+  g_last_saved_el_steps = el;
+  g_last_pose_save_ms = millis();
 }
 
-static void maybeSaveAzPos(bool forceZeroCross) {
+static void maybeSavePose(bool forceZeroCross) {
   const int32_t az = steppers::azSteps();
+  const int32_t el = steppers::elSteps();
+  const bool changed = (az != g_last_saved_az_steps) || (el != g_last_saved_el_steps);
   if (forceZeroCross) {
-    if (az != g_last_saved_az_steps) persistAzPosNow();
+    if (changed) persistPoseNow();
     return;
   }
-  if ((millis() - g_last_az_save_ms) < kAzPosSavePeriodMs) return;
-  if (az == g_last_saved_az_steps) {
-    g_last_az_save_ms = millis();
+  if ((millis() - g_last_pose_save_ms) < kAzPosSavePeriodMs) return;
+  if (!changed) {
+    g_last_pose_save_ms = millis();
     return;
   }
-  persistAzPosNow();
+  persistPoseNow();
 }
 
 static void pushMotionConfig() {
@@ -303,6 +315,8 @@ static void cmdStopNoReply() {
   g_az_unwind_seen_run = false;
   home::abort();
   steppers::stop();
+  // Flush software pose so a reboot cannot "forget" elevation (or a recent az move).
+  persistPoseNow();
 }
 
 static bool startAzForceUnwind(int dirSign) {
@@ -337,7 +351,7 @@ static bool startAzWrapShift(int dirSign) {
   const float az_after = az_now + static_cast<float>(sign) * kAzForceUnwindDeg;
 
   steppers::setUserAzDeg(az_after);
-  persistAzPosNow();
+  persistPoseNow();
   g_prev_user_az_for_zero = steppers::userAzDeg();
   home::setHomed(false);
   logbuf::printf("az wrap shift: %.2f → %.2f (NVS saved, no move)\n", static_cast<double>(az_now),
@@ -354,12 +368,17 @@ static void engageEstop() {
 
 static void setRemoteLock(bool locked) {
   g_remote_lock = locked;
+  Preferences prefs;
+  if (prefs.begin(kPrefNamespace, false)) {
+    prefs.putBool("rem_lock", locked);
+    prefs.end();
+  }
   if (locked) {
     // Stop any in-flight remote slew so local UI can take over cleanly.
     cmdStopNoReply();
-    logbuf::println("remote lock: rotctl motion blocked");
+    logbuf::println("remote lock: rotctl motion blocked (saved)");
   } else {
-    logbuf::println("remote lock: rotctl motion allowed");
+    logbuf::println("remote lock: rotctl motion allowed (saved)");
   }
 }
 
@@ -464,7 +483,7 @@ static void controlTask(void* /*param*/) {
     if (home::azHomeComplete()) {
       // The reed establishes the mechanical zero; save it immediately so a
       // restart cannot restore the pre-home azimuth.
-      persistAzPosNow();
+      persistPoseNow();
       home::clearAzHomeComplete();
       if (g_pending_post_home) {
         g_pending_post_home = false;
@@ -613,7 +632,7 @@ static void controlTask(void* /*param*/) {
         if (g_az_unwind_pending) {
           g_az_unwind_pending = false;
           g_az_unwind_seen_run = false;
-          persistAzPosNow();
+          persistPoseNow();
           g_prev_user_az_for_zero = steppers::userAzDeg();
           logbuf::printf("force unwind aborted (stall) — az left at %.2f\n",
                          static_cast<double>(steppers::userAzDeg()));
@@ -628,7 +647,7 @@ static void controlTask(void* /*param*/) {
         if (steppers::azRunning()) g_az_unwind_seen_run = true;
       } else if (!steppers::azRunning()) {
         // Keep software az synced to the motor (±360); may be outside ±270 after recovery.
-        persistAzPosNow();
+        persistPoseNow();
         g_az_unwind_pending = false;
         g_az_unwind_seen_run = false;
         g_stopped = true;
@@ -676,10 +695,10 @@ static void controlTask(void* /*param*/) {
 
     const float azNow = steppers::userAzDeg();
     if (azCrossesZero(g_prev_user_az_for_zero, azNow)) {
-      maybeSaveAzPos(true);
+      maybeSavePose(true);
     }
     g_prev_user_az_for_zero = azNow;
-    maybeSaveAzPos(false);
+    maybeSavePose(false);
 
     vTaskDelay(pdMS_TO_TICKS(kControlPeriodMs));
   }
@@ -1429,7 +1448,7 @@ static void httpHandleClient(WiFiClient& client) {
     if (set_user_az) {
       // Apply after north offset / steps-per-deg so conversion uses the new config.
       steppers::setUserAzDeg(user_az_override);
-      persistAzPosNow();
+      persistPoseNow();
       g_prev_user_az_for_zero = steppers::userAzDeg();
       home::setHomed(false);
       logbuf::printf("az override: user az set to %.2f (NVS saved)\n",
@@ -1845,6 +1864,45 @@ void rotator_app_setup() {
   delay(200);
   logbuf::init();
   logbuf::println("CozmoSAT Rotator boot");
+  {
+    const esp_reset_reason_t rr = esp_reset_reason();
+    const char* why = "other";
+    switch (rr) {
+      case ESP_RST_POWERON:
+        why = "power_on";
+        break;
+      case ESP_RST_EXT:
+        why = "external_reset";
+        break;
+      case ESP_RST_SW:
+        why = "software";  // ESP.restart / OTA
+        break;
+      case ESP_RST_PANIC:
+        why = "panic";
+        break;
+      case ESP_RST_INT_WDT:
+        why = "interrupt_wdt";
+        break;
+      case ESP_RST_TASK_WDT:
+        why = "task_wdt";
+        break;
+      case ESP_RST_WDT:
+        why = "other_wdt";
+        break;
+      case ESP_RST_DEEPSLEEP:
+        why = "deepsleep";
+        break;
+      case ESP_RST_BROWNOUT:
+        why = "brownout";
+        break;
+      case ESP_RST_SDIO:
+        why = "sdio";
+        break;
+      default:
+        break;
+    }
+    logbuf::printf("reset_reason=%d (%s)\n", static_cast<int>(rr), why);
+  }
 
   limits::begin();
   home::begin();

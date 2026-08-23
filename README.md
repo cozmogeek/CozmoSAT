@@ -75,7 +75,7 @@ rotctl -m 2 -r <device_ip>[:4533]
 
 `\dump_state` advertises az **−270…270** and el **0…90**.
 
-When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`), motion commands (`P`/`M`/`K` and long forms) return `RPRT -11`. Position/info/stop still work.
+When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`), motion commands (`P`/`M`/`K` and long forms) return `RPRT -11`. Position/info/stop still work. Stored in NVS (`rem_lock`) so it survives reboots.
 
 ## HTTP API (LAN; no auth)
 
@@ -101,7 +101,7 @@ When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`)
 
 ## NVS (`rotcfg`)
 
-Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`.
+Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `rem_lock`.
 
 `POST /api/config` accepts `user_az_deg` (−1440…1440) to override the current software azimuth without moving (writes `az_pos`). The web UI exposes this via **Set az**, not the normal config Save.
 

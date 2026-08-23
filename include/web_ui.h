@@ -453,7 +453,11 @@ $("rightBtn").onclick = () => step("az", 1);
 $("estopBtn").onclick = () => post("/api/estop/on");
 $("estopRelease").onclick = () => post("/api/estop/off");
 $("remoteLockBtn").onclick = () => post("/api/remote/lock");
-$("remoteUnlockBtn").onclick = () => post("/api/remote/unlock");
+$("remoteUnlockBtn").onclick = () => {
+  if (confirm("Allow Hamlib/rotctl clients to move the rotator again?")) {
+    post("/api/remote/unlock");
+  }
+};
 $("homeBtn").onclick = () => post("/api/home");
 $("calAzBtn").onclick = () => post("/api/cal/az");
 $("zeroAzBtn").onclick = () => {
