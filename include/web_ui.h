@@ -75,7 +75,8 @@ static const char kIndexHtml[] = R"HTML(
     label.pill { cursor:pointer; }
     #cfgPanel { display:none; }
     #cfgPanel.open { display:block; }
-    #log { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:180px; overflow:auto; background:#0a101c; border-radius:8px; padding:8px; border:1px solid var(--line); }
+    #log { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:540px; overflow:auto; background:#0a101c; border-radius:8px; padding:8px; border:1px solid var(--line); }
+    body.cfg-open #log { max-height:180px; }
   </style>
 </head>
 <body>
@@ -579,9 +580,14 @@ $("otaUploadBtn").onclick = () => {
 $("cfgToggleBtn").onclick = () => {
   const p = $("cfgPanel");
   p.classList.toggle("open");
-  localStorage.setItem("cfgOpen", p.classList.contains("open") ? "1" : "0");
+  const open = p.classList.contains("open");
+  document.body.classList.toggle("cfg-open", open);
+  localStorage.setItem("cfgOpen", open ? "1" : "0");
 };
-if (localStorage.getItem("cfgOpen") === "1") $("cfgPanel").classList.add("open");
+if (localStorage.getItem("cfgOpen") === "1") {
+  $("cfgPanel").classList.add("open");
+  document.body.classList.add("cfg-open");
+}
 
 $("cfgLoadBtn").onclick = async () => {
   const r = await fetch("/api/config");
