@@ -22,6 +22,18 @@ static constexpr uint32_t kWifiReconnectIntervalMs = 15000;
 #define OTA_PASSWORD ""
 #endif
 
+// NTP wall clock (set after WiFi connects). Used for event timestamps.
+// Default: America/Los_Angeles (PST/PDT). Override with build_flags if needed.
+#ifndef NTP_TZ
+#define NTP_TZ "PST8PDT,M3.2.0/2,M11.1.0/2"
+#endif
+#ifndef NTP_SERVER1
+#define NTP_SERVER1 "pool.ntp.org"
+#endif
+#ifndef NTP_SERVER2
+#define NTP_SERVER2 "time.nist.gov"
+#endif
+
 // TCP listen port (Hamlib rotctld default)
 static constexpr uint16_t kRotctldPort = 4533;
 

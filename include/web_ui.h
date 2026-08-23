@@ -77,6 +77,9 @@ static const char kIndexHtml[] = R"HTML(
     #cfgPanel.open { display:block; }
     #log { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:540px; overflow:auto; background:#0a101c; border-radius:8px; padding:8px; border:1px solid var(--line); }
     body.cfg-open #log { max-height:180px; }
+    #events { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:220px; overflow:auto; background:#120a10; border-radius:8px; padding:8px; border:1px solid #5a2a3a; color:#ffd5de; }
+    .eventsHdr { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+    .eventsHdr h2 { margin:0; flex:1; }
   </style>
 </head>
 <body>
@@ -263,6 +266,16 @@ static const char kIndexHtml[] = R"HTML(
     </div>
 
     <div class="card">
+      <div class="eventsHdr">
+        <h2>Events</h2>
+        <span class="muted" id="eventsMeta"></span>
+        <button id="eventsClearBtn" class="btn" type="button" title="Clear persisted event history">Clear</button>
+      </div>
+      <div class="muted" style="margin-bottom:8px">Notable boots, faults, and lockouts — saved in NVS (survives reboot; size-capped).</div>
+      <div id="events">(loading…)</div>
+    </div>
+
+    <div class="card">
       <h2>Debug log</h2>
       <div id="log"></div>
     </div>
@@ -434,6 +447,31 @@ async function pollLog() {
     }
   } catch (e) {}
 }
+
+let eventsText = "";
+async function pollEvents() {
+  try {
+    const r = await fetch("/api/events");
+    const t = await r.text();
+    const count = r.headers.get("X-Event-Count") || "?";
+    const boot = r.headers.get("X-Boot-Count") || "?";
+    if ($("eventsMeta")) $("eventsMeta").textContent = count + " events · boot #" + boot;
+    if (t !== eventsText) {
+      eventsText = t;
+      const el = $("events");
+      const stick = el && (el.scrollTop + el.clientHeight >= el.scrollHeight - 24);
+      el.textContent = t || "(no events yet)";
+      if (stick) el.scrollTop = el.scrollHeight;
+    }
+  } catch (e) {}
+}
+
+$("eventsClearBtn").onclick = async () => {
+  if (!confirm("Clear persisted event history on the device?")) return;
+  await post("/api/events/clear");
+  eventsText = "";
+  pollEvents();
+};
 
 $("skySvg").addEventListener("click", (ev) => {
   const rect = $("skySvg").getBoundingClientRect();
@@ -625,8 +663,10 @@ $("cfgSetAzBtn").onclick = async () => {
 
 setInterval(pollStatus, 300);
 setInterval(pollLog, 800);
+setInterval(pollEvents, 2000);
 pollStatus();
 pollLog();
+pollEvents();
 </script>
 </body>
 </html>

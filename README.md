@@ -98,8 +98,14 @@ When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`)
 | POST | `/api/ota/web` | Raw `.bin` web OTA (`X-OTA-Password` header required) |
 | POST | `/api/estop/on` `/api/estop/off` | Soft e-stop (disables drivers) |
 | POST | `/api/remote/lock` `/api/remote/unlock` | Block rotctl motion (`RPRT -11`); web UI still works |
+| GET | `/api/events` | Persisted notable events (boots, faults); NVS-capped |
+| POST | `/api/events/clear` | Clear event history |
 
-## NVS (`rotcfg`)
+## Events (NVS `rotevt`)
+
+Notable conditions are kept in a separate size-capped log (~2 KB) that survives reboot: boot/reset reason, brownout/panic/WDT, stepper init failure, wifi boot failure, E-stop, remote lock, home/cal failures, stalls, OTA errors. Shown in the web UI **Events** panel (not the debug log).
+
+After WiFi connects, SNTP sets the clock (`NTP_TZ`, default America/Los_Angeles). Synced events use `YYYY-MM-DD HH:MM:SS` only after TZ/NTP is configured this boot; earlier events (including boot/reset) use `bootN +uptime` so a retained RTC epoch is never shown as the wrong local day.
 
 Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `rem_lock`.
 

@@ -14,6 +14,7 @@
 
 #include "az_motion.h"
 #include "config.h"
+#include "event_log.h"
 #include "limits_home.h"
 #include "log_buffer.h"
 #include "rotator_app.h"
@@ -39,7 +40,8 @@ static float g_target_el = 0.0f;
 static bool g_has_target = false;
 static bool g_stopped = true;
 static volatile bool g_estop = false;
-static volatile bool g_remote_lock = false;  // block rotctl motion; web UI still allowed
+static volatile bool g_remote_lock = false;
+static bool g_stall_event_latched = false;  // block rotctl motion; web UI still allowed
 static int g_move_dir = 0;
 static int g_move_speed = 50;
 static int g_last_move_speed = 50;
@@ -363,7 +365,7 @@ static void engageEstop() {
   g_estop = true;
   cmdStopNoReply();
   steppers::setDriversEnabled(false);
-  logbuf::println("E-STOP engaged");
+  events::add("WARN", "E-STOP engaged");
 }
 
 static void setRemoteLock(bool locked) {
@@ -376,9 +378,9 @@ static void setRemoteLock(bool locked) {
   if (locked) {
     // Stop any in-flight remote slew so local UI can take over cleanly.
     cmdStopNoReply();
-    logbuf::println("remote lock: rotctl motion blocked (saved)");
+    events::add("INFO", "remote lock ON (rotctl motion blocked)");
   } else {
-    logbuf::println("remote lock: rotctl motion allowed (saved)");
+    events::add("INFO", "remote lock OFF (rotctl motion allowed)");
   }
 }
 
@@ -440,6 +442,7 @@ static void setupOta() {
         break;
     }
     logbuf::printf("OTA error %u: %s\n", static_cast<unsigned>(error), reason);
+    events::addf("ERROR", "ArduinoOTA failed: %s", reason);
   });
 
   ArduinoOTA.begin();
@@ -450,6 +453,7 @@ static void setupOta() {
 static void onWifiConnected() {
   g_wifi_connected = true;
   logbuf::printf("wifi ok ip=%s rssi=%d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  events::startNtp();
   setupOta();
 }
 
@@ -520,6 +524,16 @@ static void controlTask(void* /*param*/) {
       g_pending_after_el_home = false;
       g_stopped = true;
       logbuf::println("rezero aborted because home failed");
+      events::addf("ERROR", "rezero aborted: %s", home::lastError());
+    }
+
+    {
+      static home::Phase s_prev_home_phase = home::Phase::Idle;
+      const home::Phase hp = home::phase();
+      if (hp == home::Phase::Error && s_prev_home_phase != home::Phase::Error) {
+        events::addf("ERROR", "home/cal failed: %s", home::lastError());
+      }
+      s_prev_home_phase = hp;
     }
 
     if (home::calAzComplete()) {
@@ -625,10 +639,17 @@ static void controlTask(void* /*param*/) {
     if (!home::busy()) {
       steppers::pollStall();
       if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) g_manual_el_jog_dir = 0;
-      if (steppers::stalled()) {
+      if (!steppers::stalled()) {
+        g_stall_event_latched = false;
+      } else {
         g_has_target = false;
         g_move_dir = 0;
         g_stopped = true;
+        if (!g_stall_event_latched) {
+          g_stall_event_latched = true;
+          events::addf("WARN", "motor stall az=%d el=%d", steppers::azStalled() ? 1 : 0,
+                       steppers::elStalled() ? 1 : 0);
+        }
         if (g_az_unwind_pending) {
           g_az_unwind_pending = false;
           g_az_unwind_seen_run = false;
@@ -636,6 +657,8 @@ static void controlTask(void* /*param*/) {
           g_prev_user_az_for_zero = steppers::userAzDeg();
           logbuf::printf("force unwind aborted (stall) — az left at %.2f\n",
                          static_cast<double>(steppers::userAzDeg()));
+          events::addf("WARN", "force unwind aborted (stall) az=%.2f",
+                       static_cast<double>(steppers::userAzDeg()));
         }
       }
     } else if (g_manual_el_jog_dir != 0 && !steppers::elRunning()) {
@@ -1170,6 +1193,7 @@ static void httpHandleFirmwareUpload(WiFiClient& client, int contentLength) {
 
   if (!Update.begin(static_cast<size_t>(contentLength), U_FLASH)) {
     logbuf::printf("web OTA begin failed: error=%u\n", static_cast<unsigned>(Update.getError()));
+    events::addf("ERROR", "web OTA begin failed: error=%u", static_cast<unsigned>(Update.getError()));
     httpWriteSimple(client, "507 Insufficient Storage", "application/json; charset=utf-8",
                     "{\"ok\":false,\"error\":\"update_begin_failed\"}\n");
     return;
@@ -1212,12 +1236,14 @@ static void httpHandleFirmwareUpload(WiFiClient& client, int contentLength) {
     const unsigned error = static_cast<unsigned>(Update.getError());
     Update.abort();
     logbuf::printf("web OTA failed: remaining=%d error=%u\n", remaining, error);
+    events::addf("ERROR", "web OTA failed: remaining=%d error=%u", remaining, error);
     httpWriteSimple(client, "500 Internal Server Error", "application/json; charset=utf-8",
                     "{\"ok\":false,\"error\":\"update_write_failed\"}\n");
     return;
   }
 
   logbuf::println("web OTA complete; rebooting");
+  events::add("INFO", "web OTA complete; rebooting");
   httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
                   "{\"ok\":true,\"rebooting\":true}\n");
   client.flush();
@@ -1819,6 +1845,26 @@ static void httpHandleClient(WiFiClient& client) {
     return;
   }
 
+  if (method == "GET" && path == "/api/events") {
+    static char out[2200];
+    const size_t n = events::copyText(out, sizeof(out));
+    client.printf("HTTP/1.1 200 OK\r\n");
+    client.print("Connection: close\r\n");
+    client.print("Content-Type: text/plain; charset=utf-8\r\n");
+    client.printf("X-Event-Count: %u\r\n", static_cast<unsigned>(events::count()));
+    client.printf("X-Boot-Count: %u\r\n", static_cast<unsigned>(events::bootCount()));
+    client.printf("Content-Length: %u\r\n", static_cast<unsigned>(n));
+    client.print("\r\n");
+    if (n) client.write(reinterpret_cast<const uint8_t*>(out), n);
+    return;
+  }
+  if (method == "POST" && path == "/api/events/clear") {
+    events::clear();
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true}\n");
+    return;
+  }
+
   if (method == "GET" && path.startsWith("/api/log")) {
     uint32_t since = 0;
     int q = path.indexOf('?');
@@ -1863,6 +1909,7 @@ void rotator_app_setup() {
   Serial.begin(115200);
   delay(200);
   logbuf::init();
+  events::begin();
   logbuf::println("CozmoSAT Rotator boot");
   {
     const esp_reset_reason_t rr = esp_reset_reason();
@@ -1902,12 +1949,21 @@ void rotator_app_setup() {
         break;
     }
     logbuf::printf("reset_reason=%d (%s)\n", static_cast<int>(rr), why);
+    const char* lvl = "INFO";
+    if (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+        rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) {
+      lvl = "ERROR";
+    } else if (rr == ESP_RST_SW || rr == ESP_RST_EXT) {
+      lvl = "WARN";
+    }
+    events::addf(lvl, "boot reset_reason=%s", why);
   }
 
   limits::begin();
   home::begin();
   if (!steppers::begin()) {
     logbuf::println("FATAL: steppers begin failed");
+    events::add("FATAL", "steppers begin failed");
   }
 
   loadCfgFromPrefs();
@@ -1926,6 +1982,7 @@ void rotator_app_setup() {
     onWifiConnected();
   } else {
     logbuf::println("wifi FAILED — will keep retrying");
+    events::add("WARN", "wifi connect failed at boot");
     g_wifi_next_attempt_ms = millis() + kWifiReconnectIntervalMs;
   }
 
@@ -1947,6 +2004,7 @@ void rotator_app_setup() {
 
 void rotator_app_loop() {
   maintainWifi();
+  events::pollNtpSync();
   if (g_wifi_connected && strlen(OTA_PASSWORD) > 0) {
     ArduinoOTA.handle();
   }
