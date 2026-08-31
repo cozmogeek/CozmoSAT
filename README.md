@@ -107,7 +107,9 @@ Notable conditions are kept in a separate size-capped log (~2 KB) that survive
 
 After WiFi connects, SNTP sets the clock (`NTP_TZ`, default America/Los_Angeles). Synced events use `YYYY-MM-DD HH:MM:SS` only after TZ/NTP is configured this boot; earlier events (including boot/reset) use `bootN +uptime` so a retained RTC epoch is never shown as the wrong local day.
 
-Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `rem_lock`.
+Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `spreadcyc`, `rem_lock`.
+
+TMC2209 chopper mode is UART-set (`GCONF.en_spreadCycle`): **spreadCycle** (default, more torque, more chopping RFI) or **stealthChop** (smoother PWM, usually less VHF/UHF hash into a nearby antenna). `POST /api/config` accepts `use_spreadcycle` (bool). If a module’s SPREAD pin is tied high, UART cannot force stealthChop.
 
 `POST /api/config` accepts `user_az_deg` (−1440…1440) to override the current software azimuth without moving (writes `az_pos`). The web UI exposes this via **Set az**, not the normal config Save.
 

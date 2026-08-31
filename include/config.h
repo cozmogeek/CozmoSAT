@@ -98,8 +98,10 @@ static constexpr float kTmcRsenseOhm = 0.11f;
 static constexpr uint16_t kTmcRunCurrentMaDefault = 1200;
 static constexpr uint16_t kTmcHoldCurrentMaDefault = 600;
 static constexpr uint16_t kTmcMicrosteps = 4;  // 1/4
-// spreadCycle = more torque / less skipping under load; stealthChop is quieter but weaker.
-static constexpr bool kTmcUseSpreadCycle = true;
+// spreadCycle = more torque, more chopping RFI; stealthChop = smoother PWM, usually
+// less hash into a nearby antenna. UART GCONF.en_spreadCycle (OR'd with the SPREAD pin
+// if that pin is tied high on the module).
+static constexpr bool kTmcUseSpreadCycleDefault = true;
 
 // Active-low enable on typical TMC2209 breakouts.
 static constexpr bool kStepperEnActiveLow = true;
@@ -147,6 +149,8 @@ static constexpr uint32_t kCalAzLeaveTimeoutMs = 120000;
 // Abort coarse reed seek if we travel farther than this without finding it
 // (prevents multi-turn cable wrap from a wrong-direction search).
 static constexpr float kAzHomeMaxSeekDeg = 400.0f;
+// Log a WARN if software az/el disagrees with the home sensor by more than this.
+static constexpr float kHomePositionErrorLogDeg = 1.0f;
 // Elevation home: crawl within this many software degrees of expected 0°.
 static constexpr float kElHomeSlowApproachDeg = 8.0f;
 // Final approach (az reed re-hit / el near 0°) runs at this fraction of home speed.

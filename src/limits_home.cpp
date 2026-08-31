@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "config.h"
+#include "event_log.h"
 #include "log_buffer.h"
 #include "stepper_motion.h"
 
@@ -81,6 +82,37 @@ bool g_cal_az_marked = false;   // saw first CW reed rising
 bool g_cal_az_cleared = false;  // reed has been inactive since last mark/enter
 uint32_t g_phase_started_ms = 0;
 int32_t g_az_seek_start_steps = 0;
+// Software estimate at the home sensor, captured immediately before zeroing.
+bool g_az_thought_valid = false;
+bool g_el_thought_valid = false;
+float g_az_thought_deg = 0.0f;
+float g_el_thought_deg = 0.0f;
+
+static void resetHomeThoughts() {
+  g_az_thought_valid = false;
+  g_el_thought_valid = false;
+  g_az_thought_deg = 0.0f;
+  g_el_thought_deg = 0.0f;
+}
+
+static void maybeLogHomePositionError() {
+  const bool az_off =
+      g_az_thought_valid && fabsf(g_az_thought_deg) > kHomePositionErrorLogDeg;
+  const bool el_off =
+      g_el_thought_valid && fabsf(g_el_thought_deg) > kHomePositionErrorLogDeg;
+  if (!az_off && !el_off) return;
+
+  if (g_az_thought_valid && g_el_thought_valid) {
+    events::addf("WARN", "home: thought az=%.2f deg at reed, el=%.2f deg at min endstop (actual 0)",
+                 static_cast<double>(g_az_thought_deg), static_cast<double>(g_el_thought_deg));
+  } else if (g_az_thought_valid) {
+    events::addf("WARN", "az home: thought az=%.2f deg at reed (actual 0)",
+                 static_cast<double>(g_az_thought_deg));
+  } else {
+    events::addf("WARN", "el home: thought el=%.2f deg at min endstop (actual 0)",
+                 static_cast<double>(g_el_thought_deg));
+  }
+}
 
 static void driveAzRightCal() {
   steppers::startJogAtDegPerSec(1 << 4 /*RIGHT*/, g_cal_az_spd, g_home_el_spd);
@@ -193,10 +225,13 @@ void tick() {
             driveAzTowardReed();
           }
         } else if (limits::reedRising()) {
+          g_az_thought_deg = steppers::azMechDeg();
+          g_az_thought_valid = true;
           steppers::forceStop();
           steppers::setAzSteps(0);
           g_az_home_done = true;
           if (g_az_only_home) {
+            maybeLogHomePositionError();
             enter(Phase::Done);
             logbuf::println("azimuth home complete: reed = 0 deg (left-edge approach)");
           } else {
@@ -293,10 +328,13 @@ void tick() {
         return;
       }
       if (limits::elMinActive()) {
+        g_el_thought_deg = steppers::userElDeg();
+        g_el_thought_valid = true;
         steppers::forceStop();
         steppers::setElSteps(0);
         g_el_home_done = true;
         if (!g_el_only_home) g_homed = true;
+        maybeLogHomePositionError();
         enter(Phase::Done);
         logbuf::println(g_el_only_home ? "elevation home complete: min endstop = 0 deg" : "home complete");
       } else {
@@ -486,6 +524,7 @@ bool startHome(float homeSpeedAzDegS, float homeSpeedElDegS) {
   g_az_only_home = false;
   g_az_home_done = false;
   g_el_home_done = false;
+  resetHomeThoughts();
   g_slow_az_left_approach = false;
   g_az_slow_edge_armed = false;
   g_az_clear_inactive_count = 0;
@@ -520,6 +559,7 @@ bool startHomeAz(float homeSpeedAzDegS) {
   g_az_only_home = true;
   g_az_home_done = false;
   g_el_home_done = false;
+  resetHomeThoughts();
   g_slow_az_left_approach = false;
   g_az_slow_edge_armed = false;
   g_az_clear_inactive_count = 0;
@@ -549,6 +589,7 @@ bool startHomeEl(float homeSpeedElDegS) {
   g_el_only_home = true;
   g_az_only_home = false;
   g_el_home_done = false;
+  resetHomeThoughts();
   g_home_el_spd = homeSpeedElDegS > 0.1f ? homeSpeedElDegS : kHomeSpeedElDegPerSecDefault;
   steppers::clearStall();
   steppers::forceStop();

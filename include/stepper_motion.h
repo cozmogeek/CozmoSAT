@@ -18,6 +18,7 @@ struct MotionConfig {
   int sg_th_el = 0;
   uint16_t irun_ma = 1200;
   uint16_t ihold_ma = 600;
+  bool use_spreadcycle = true;
 };
 
 struct DriverCommunication {

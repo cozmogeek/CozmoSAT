@@ -74,6 +74,7 @@ static int g_cfg_sg_th_az = kStallGuardThAzDefault;
 static int g_cfg_sg_th_el = kStallGuardThElDefault;
 static uint16_t g_cfg_irun_ma = kTmcRunCurrentMaDefault;
 static uint16_t g_cfg_ihold_ma = kTmcHoldCurrentMaDefault;
+static bool g_cfg_use_spreadcycle = kTmcUseSpreadCycleDefault;
 
 static constexpr const char kPrefNamespace[] = "rotcfg";
 
@@ -136,6 +137,7 @@ static void loadCfgFromPrefs() {
   g_cfg_sg_th_el = prefs.getInt("sg_th_el", kStallGuardThElDefault);
   g_cfg_irun_ma = static_cast<uint16_t>(prefs.getUInt("irun", kTmcRunCurrentMaDefault));
   g_cfg_ihold_ma = static_cast<uint16_t>(prefs.getUInt("ihold", kTmcHoldCurrentMaDefault));
+  g_cfg_use_spreadcycle = prefs.getBool("spreadcyc", kTmcUseSpreadCycleDefault);
   const int32_t az_pos = prefs.getInt("az_pos", 0);
   const int32_t el_pos = prefs.getInt("el_pos", 0);
   g_remote_lock = prefs.getBool("rem_lock", false);
@@ -176,6 +178,7 @@ static void persistCfgToPrefs() {
   prefs.putInt("sg_th_el", g_cfg_sg_th_el);
   prefs.putUInt("irun", g_cfg_irun_ma);
   prefs.putUInt("ihold", g_cfg_ihold_ma);
+  prefs.putBool("spreadcyc", g_cfg_use_spreadcycle);
   prefs.end();
 }
 
@@ -224,6 +227,7 @@ static void pushMotionConfig() {
   cfg.sg_th_el = g_cfg_sg_th_el;
   cfg.irun_ma = g_cfg_irun_ma;
   cfg.ihold_ma = g_cfg_ihold_ma;
+  cfg.use_spreadcycle = g_cfg_use_spreadcycle;
   portEXIT_CRITICAL(&g_cfg_mux);
   steppers::applyConfig(cfg);
 }
@@ -1110,6 +1114,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   bool home_boot, rezero_00, az_inv, el_inv;
   int sg_az, sg_el;
   uint16_t irun, ihold;
+  bool use_spreadcycle;
   portENTER_CRITICAL(&g_cfg_mux);
   paz = g_cfg_park_az_deg;
   pel = g_cfg_park_el_deg;
@@ -1130,6 +1135,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   sg_el = g_cfg_sg_th_el;
   irun = g_cfg_irun_ma;
   ihold = g_cfg_ihold_ma;
+  use_spreadcycle = g_cfg_use_spreadcycle;
   portEXIT_CRITICAL(&g_cfg_mux);
   const steppers::DriverCommunication az_comm = steppers::azCommunication();
   const steppers::DriverCommunication el_comm = steppers::elCommunication();
@@ -1145,7 +1151,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
       "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,"
       "\"az_dir_invert\":%s,\"el_dir_invert\":%s,\"sg_th_az\":%d,\"sg_th_el\":%d,"
-      "\"irun_ma\":%u,\"ihold_ma\":%u,\"az_steps\":%ld,\"el_steps\":%ld,"
+      "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"az_steps\":%ld,\"el_steps\":%ld,"
       "\"tmc_az_ok\":%s,\"tmc_az_status\":\"%s\",\"tmc_az_code\":%u,\"tmc_az_version\":%u,\"tmc_az_ifcnt\":%u,"
       "\"tmc_el_ok\":%s,\"tmc_el_status\":\"%s\",\"tmc_el_code\":%u,\"tmc_el_version\":%u,\"tmc_el_ifcnt\":%u}\n",
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
@@ -1162,7 +1168,8 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(vmax_az), static_cast<double>(vmax_el), static_cast<double>(accel_az),
       static_cast<double>(accel_el), static_cast<double>(home_az), static_cast<double>(home_el),
       az_inv ? "true" : "false", el_inv ? "true" : "false", sg_az, sg_el, static_cast<unsigned>(irun),
-      static_cast<unsigned>(ihold), static_cast<long>(steppers::azSteps()),
+      static_cast<unsigned>(ihold), use_spreadcycle ? "true" : "false",
+      static_cast<long>(steppers::azSteps()),
       static_cast<long>(steppers::elSteps()), az_comm.ok ? "true" : "false",
       steppers::communicationText(az_comm.test_code), static_cast<unsigned>(az_comm.test_code),
       static_cast<unsigned>(az_comm.version), static_cast<unsigned>(az_comm.ifcnt),
@@ -1290,14 +1297,14 @@ static void httpHandleClient(WiFiClient& client) {
   }
 
   if (method == "GET" && path == "/api/status") {
-    char buf[1500];
+    char buf[1600];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
 
   if (method == "GET" && path == "/api/config") {
-    char buf[1500];
+    char buf[1600];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
@@ -1335,6 +1342,7 @@ static void httpHandleClient(WiFiClient& client) {
          el_inv = g_cfg_el_dir_invert;
     int sg_az = g_cfg_sg_th_az, sg_el = g_cfg_sg_th_el;
     uint16_t irun = g_cfg_irun_ma, ihold = g_cfg_ihold_ma;
+    bool use_spreadcycle = g_cfg_use_spreadcycle;
     portEXIT_CRITICAL(&g_cfg_mux);
 
     bool set_user_az = false;
@@ -1432,6 +1440,12 @@ static void httpHandleClient(WiFiClient& client) {
       ihold = static_cast<uint16_t>(v);
       any = true;
     }
+    if (!parseJsonBoolField(body, "\"use_spreadcycle\"", use_spreadcycle, found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (found) any = true;
 
     if (!any) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
@@ -1467,6 +1481,7 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_sg_th_el = sg_el;
     g_cfg_irun_ma = irun;
     g_cfg_ihold_ma = ihold;
+    g_cfg_use_spreadcycle = use_spreadcycle;
     portEXIT_CRITICAL(&g_cfg_mux);
     pushMotionConfig();
     persistCfgToPrefs();

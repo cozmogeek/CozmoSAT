@@ -204,6 +204,14 @@ static const char kIndexHtml[] = R"HTML(
         <div><div class="muted">StallGuard el (0=off; ignored while homing)</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
         <div><div class="muted">Run current (mA)</div><input id="cfgIrun" type="number" step="10" /></div>
         <div><div class="muted">Hold current (mA)</div><input id="cfgIhold" type="number" step="10" /></div>
+        <div style="grid-column:1/-1">
+          <div class="muted">Chopper mode (UART — no wiring change)</div>
+          <div class="steps" style="margin-top:6px">
+            <label class="pill"><input type="radio" name="cfgChopper" value="spreadcycle" checked />spreadCycle (more torque, more RFI)</label>
+            <label class="pill"><input type="radio" name="cfgChopper" value="stealthchop" />stealthChop (lower RFI)</label>
+          </div>
+          <div class="muted" style="margin-top:4px">spreadCycle’s current chopping often hashes into VHF/UHF. stealthChop uses smoother PWM and is the first UART try for antenna RFI; switch back if an axis skips under load. Takes effect on Save.</div>
+        </div>
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
@@ -369,6 +377,8 @@ function fillCfg(s) {
   if ($("cfgSgEl")) $("cfgSgEl").value = s.sg_th_el;
   if ($("cfgIrun")) $("cfgIrun").value = s.irun_ma;
   if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
+  const chop = document.querySelector('input[name="cfgChopper"][value="' + (s.use_spreadcycle ? "spreadcycle" : "stealthchop") + '"]');
+  if (chop) chop.checked = true;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
   if ($("cfgRezero00")) $("cfgRezero00").checked = !!s.rezero_on_00;
   if ($("cfgAzInv")) $("cfgAzInv").checked = !!s.az_dir_invert;
@@ -648,6 +658,7 @@ $("cfgSaveBtn").onclick = async () => {
     sg_th_el: parseInt($("cfgSgEl").value||"0",10),
     irun_ma: parseInt($("cfgIrun").value||"1200",10),
     ihold_ma: parseInt($("cfgIhold").value||"600",10),
+    use_spreadcycle: (document.querySelector('input[name="cfgChopper"]:checked')||{}).value !== "stealthchop",
     home_on_boot: $("cfgHomeBoot").checked,
     rezero_on_00: $("cfgRezero00").checked,
     az_dir_invert: $("cfgAzInv").checked,

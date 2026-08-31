@@ -77,7 +77,7 @@ static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16
   drv.blank_time(24);
   drv.rms_current(irun, static_cast<float>(ihold) / static_cast<float>(irun > 0 ? irun : 1));
   drv.microsteps(kTmcMicrosteps);
-  drv.en_spreadCycle(kTmcUseSpreadCycle);
+  drv.en_spreadCycle(g_cfg.use_spreadcycle);
   drv.pwm_autoscale(true);
   if (sg_th > 0) {
     drv.TCOOLTHRS(0xFFFFF);
@@ -161,6 +161,7 @@ bool begin() {
   g_cfg.sg_th_el = kStallGuardThElDefault;
   g_cfg.irun_ma = kTmcRunCurrentMaDefault;
   g_cfg.ihold_ma = kTmcHoldCurrentMaDefault;
+  g_cfg.use_spreadcycle = kTmcUseSpreadCycleDefault;
 
   // Enable drivers before UART test — some modules won't answer with ENN high.
   writeEnablePin(true);
@@ -184,9 +185,10 @@ bool begin() {
   g_el->setAutoEnable(false);
   applySpeedAccel();
 
-  logbuf::printf("steppers: ready µstep=%u az_spd=%.2f el_spd=%.2f\n",
+  logbuf::printf("steppers: ready µstep=%u az_spd=%.2f el_spd=%.2f chopper=%s\n",
                  static_cast<unsigned>(kTmcMicrosteps), static_cast<double>(g_cfg.az_steps_per_deg),
-                 static_cast<double>(g_cfg.el_steps_per_deg));
+                 static_cast<double>(g_cfg.el_steps_per_deg),
+                 g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop");
   return true;
 }
 
@@ -199,6 +201,9 @@ void applyConfig(const MotionConfig& cfg) {
   applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
   applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
   applySpeedAccel();
+  logbuf::printf("steppers: chopper=%s irun=%umA ihold=%umA\n",
+                 g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop",
+                 static_cast<unsigned>(g_cfg.irun_ma), static_cast<unsigned>(g_cfg.ihold_ma));
 }
 
 const MotionConfig& config() { return g_cfg; }
