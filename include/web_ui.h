@@ -204,6 +204,11 @@ static const char kIndexHtml[] = R"HTML(
         <div><div class="muted">StallGuard el (0=off; ignored while homing)</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
         <div><div class="muted">Run current (mA)</div><input id="cfgIrun" type="number" step="10" /></div>
         <div><div class="muted">Hold current (mA)</div><input id="cfgIhold" type="number" step="10" /></div>
+        <div>
+          <div class="muted">Goto deadband (deg)</div>
+          <input id="cfgDeadband" type="number" step="0.05" min="0.05" max="10" />
+        </div>
+        <div class="muted" style="align-self:end">Idle gotos closer than this on both axes are ignored (stops tracking twitch / RFI). Default 0.5°. In-motion updates still retarget.</div>
         <div style="grid-column:1/-1">
           <div class="muted">Chopper mode (UART — no wiring change)</div>
           <div class="steps" style="margin-top:6px">
@@ -215,7 +220,7 @@ static const char kIndexHtml[] = R"HTML(
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
-        <label class="pill"><input id="cfgRezero00" type="checkbox" /> Re-zero on reed when commanded to 0°,0°</label>
+        <label class="pill"><input id="cfgRezero00" type="checkbox" /> Re-zero on reed for web Go To 0°,0° (not Hamlib)</label>
         <label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert az direction</label>
         <label class="pill"><input id="cfgElInv" type="checkbox" /> Invert el direction</label>
       </div>
@@ -377,6 +382,7 @@ function fillCfg(s) {
   if ($("cfgSgEl")) $("cfgSgEl").value = s.sg_th_el;
   if ($("cfgIrun")) $("cfgIrun").value = s.irun_ma;
   if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
+  if ($("cfgDeadband")) $("cfgDeadband").value = s.deadband_deg;
   const chop = document.querySelector('input[name="cfgChopper"][value="' + (s.use_spreadcycle ? "spreadcycle" : "stealthchop") + '"]');
   if (chop) chop.checked = true;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
@@ -658,6 +664,7 @@ $("cfgSaveBtn").onclick = async () => {
     sg_th_el: parseInt($("cfgSgEl").value||"0",10),
     irun_ma: parseInt($("cfgIrun").value||"1200",10),
     ihold_ma: parseInt($("cfgIhold").value||"600",10),
+    deadband_deg: parseFloat($("cfgDeadband").value||"0.5"),
     use_spreadcycle: (document.querySelector('input[name="cfgChopper"]:checked')||{}).value !== "stealthchop",
     home_on_boot: $("cfgHomeBoot").checked,
     rezero_on_00: $("cfgRezero00").checked,

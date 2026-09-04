@@ -107,7 +107,9 @@ Notable conditions are kept in a separate size-capped log (~2 KB) that survive
 
 After WiFi connects, SNTP sets the clock (`NTP_TZ`, default America/Los_Angeles). Synced events use `YYYY-MM-DD HH:MM:SS` only after TZ/NTP is configured this boot; earlier events (including boot/reset) use `bootN +uptime` so a retained RTC epoch is never shown as the wrong local day.
 
-Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `spreadcyc`, `rem_lock`.
+Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `deadband`, `home_boot`, `rezero_00`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `spreadcyc`, `rem_lock`.
+
+Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.05…10): while idle, ignore Hamlib/web gotos that are already this close on both axes, and treat a move as arrived. Updates while the motors are running still retarget so tracking can lead. Does not apply to jog/home/cal. Hamlib `P`/`set_pos` is always a goto (never a reed home); **Park** (`K` / `/api/park`) and web **Go To 0,0** with the re-zero checkbox still home.
 
 TMC2209 chopper mode is UART-set (`GCONF.en_spreadCycle`): **spreadCycle** (default, more torque, more chopping RFI) or **stealthChop** (smoother PWM, usually less VHF/UHF hash into a nearby antenna). `POST /api/config` accepts `use_spreadcycle` (bool). If a module’s SPREAD pin is tied high, UART cannot force stealthChop.
 

@@ -97,7 +97,7 @@ static constexpr float kTmcRsenseOhm = 0.11f;
 // Raise further in the UI if it still stalls under load; stay within your motor rating.
 static constexpr uint16_t kTmcRunCurrentMaDefault = 1200;
 static constexpr uint16_t kTmcHoldCurrentMaDefault = 600;
-static constexpr uint16_t kTmcMicrosteps = 4;  // 1/4
+static constexpr uint16_t kTmcMicrosteps = 16;  // 1/16
 // spreadCycle = more torque, more chopping RFI; stealthChop = smoother PWM, usually
 // less hash into a nearby antenna. UART GCONF.en_spreadCycle (OR'd with the SPREAD pin
 // if that pin is tied high on the module).
@@ -139,7 +139,12 @@ static constexpr float kAzOverrideMinDeg = -1440.0f;
 static constexpr float kAzOverrideMaxDeg = 1440.0f;
 
 static constexpr uint32_t kControlPeriodMs = 20;
+// "Command is ~0°" / park-el-is-zero — not the tracking deadband.
 static constexpr float kAngleEpsilonDeg = 0.25f;
+// Ignore idle gotos (and treat a move as arrived) when both axes are this close.
+static constexpr float kGotoDeadbandDegDefault = 0.5f;
+static constexpr float kGotoDeadbandDegMin = 0.05f;
+static constexpr float kGotoDeadbandDegMax = 10.0f;
 static constexpr uint32_t kAzPosSavePeriodMs = 10000;
 
 // Homing/cal timeouts. Az may need a full 540° unwind at slow home speed.
@@ -157,7 +162,7 @@ static constexpr float kElHomeSlowApproachDeg = 8.0f;
 static constexpr float kHomeSlowSpeedScale = 0.5f;
 
 static constexpr bool kHomeOnBootDefault = false;
-// When true, commanding ~0° az and ~0° el homes azimuth on the reed first.
+// When true, web Go To ~0°,0° homes on the reed first. Hamlib set_pos never rezeros.
 static constexpr bool kRezeroOnZeroZeroDefault = true;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;

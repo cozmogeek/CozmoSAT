@@ -75,6 +75,7 @@ static int g_cfg_sg_th_el = kStallGuardThElDefault;
 static uint16_t g_cfg_irun_ma = kTmcRunCurrentMaDefault;
 static uint16_t g_cfg_ihold_ma = kTmcHoldCurrentMaDefault;
 static bool g_cfg_use_spreadcycle = kTmcUseSpreadCycleDefault;
+static float g_cfg_deadband_deg = kGotoDeadbandDegDefault;
 
 static constexpr const char kPrefNamespace[] = "rotcfg";
 
@@ -96,6 +97,15 @@ static void cancelHomeForNewCommand(const char* reason);
 
 static float clampAz(float az) { return azClampUser(az, kAzUserMinDeg, kAzUserMaxDeg); }
 static float clampEl(float el) { return elClampUser(el, kElUserMinDeg, kElUserMaxDeg); }
+
+static float cfgDeadbandDeg() {
+  portENTER_CRITICAL(&g_cfg_mux);
+  float db = g_cfg_deadband_deg;
+  portEXIT_CRITICAL(&g_cfg_mux);
+  if (db < kGotoDeadbandDegMin) db = kGotoDeadbandDegMin;
+  if (db > kGotoDeadbandDegMax) db = kGotoDeadbandDegMax;
+  return db;
+}
 
 // Match limits_home elHomeSpeedDegS(): use home speed (and slow crawl near 0) for gotos to ~0°.
 static float elGotoSpeedCapDegS(float target_el_deg) {
@@ -138,6 +148,9 @@ static void loadCfgFromPrefs() {
   g_cfg_irun_ma = static_cast<uint16_t>(prefs.getUInt("irun", kTmcRunCurrentMaDefault));
   g_cfg_ihold_ma = static_cast<uint16_t>(prefs.getUInt("ihold", kTmcHoldCurrentMaDefault));
   g_cfg_use_spreadcycle = prefs.getBool("spreadcyc", kTmcUseSpreadCycleDefault);
+  g_cfg_deadband_deg = prefs.getFloat("deadband", kGotoDeadbandDegDefault);
+  if (g_cfg_deadband_deg < kGotoDeadbandDegMin) g_cfg_deadband_deg = kGotoDeadbandDegMin;
+  if (g_cfg_deadband_deg > kGotoDeadbandDegMax) g_cfg_deadband_deg = kGotoDeadbandDegMax;
   const int32_t az_pos = prefs.getInt("az_pos", 0);
   const int32_t el_pos = prefs.getInt("el_pos", 0);
   g_remote_lock = prefs.getBool("rem_lock", false);
@@ -179,6 +192,7 @@ static void persistCfgToPrefs() {
   prefs.putUInt("irun", g_cfg_irun_ma);
   prefs.putUInt("ihold", g_cfg_ihold_ma);
   prefs.putBool("spreadcyc", g_cfg_use_spreadcycle);
+  prefs.putFloat("deadband", g_cfg_deadband_deg);
   prefs.end();
 }
 
@@ -257,8 +271,17 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
                    static_cast<double>(az));
   }
 
-  // Park/home fighting a satellite track was wrapping coax; new pose wins.
-  cancelHomeForNewCommand("goto");
+  const float db = cfgDeadbandDeg();
+  const float cur_az = steppers::userAzDeg();
+  const float cur_el = steppers::userElDeg();
+  // Already close enough: do not start a reed/endstop home (that used to fire on
+  // idle Hamlib P 0 0 / near-zero tracking updates once the twitch loop stopped).
+  if (!home::busy() && !steppers::isRunning() &&
+      fabsf(az - cur_az) <= db && fabsf(el - cur_el) <= db) {
+    g_has_target = false;
+    g_stopped = true;
+    return;
+  }
 
   bool rezero_on_00 = false;
   if (allow_zero_rezero) {
@@ -267,8 +290,12 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
     portEXIT_CRITICAL(&g_cfg_mux);
   }
   if (rezero_on_00 && fabsf(az) <= kAngleEpsilonDeg && fabsf(el) <= kAngleEpsilonDeg) {
+    cancelHomeForNewCommand("goto");
     if (startAzRezeroThenEl(el, "goto 0,0")) return;
   }
+
+  // Park/home fighting a satellite track was wrapping coax; new pose wins.
+  cancelHomeForNewCommand("goto");
 
   g_target_az = az;
   g_target_el = el;
@@ -709,8 +736,8 @@ static void controlTask(void* /*param*/) {
       } else if (g_has_target) {
         const float az = steppers::userAzDeg();
         const float el = steppers::userElDeg();
-        if (!steppers::isRunning() && fabsf(az - g_target_az) <= kAngleEpsilonDeg &&
-            fabsf(el - g_target_el) <= kAngleEpsilonDeg) {
+        const float db = cfgDeadbandDeg();
+        if (!steppers::isRunning() && fabsf(az - g_target_az) <= db && fabsf(el - g_target_el) <= db) {
           g_has_target = false;
           g_stopped = true;
         } else if (!steppers::isRunning()) {
@@ -846,7 +873,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         sendRprt(client, kRigEinval);
         return;
       }
-      applyTarget(az, el);
+      applyTarget(az, el, false);
       sendRprt(client, kRigOk);
       return;
     }
@@ -911,7 +938,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         sendRprt(client, kRigEinval);
         return;
       }
-      applyTarget(az, el);
+      applyTarget(az, el, false);
       sendRprt(client, kRigOk);
       break;
     }
@@ -1110,7 +1137,7 @@ static String httpReadBody(WiFiClient& client, int contentLength) {
 }
 
 static void fillStatusJson(char* buf, size_t cap) {
-  float paz, pel, vmax_az, vmax_el, accel_az, accel_el, home_az, home_el, north, az_spd, el_spd;
+  float paz, pel, vmax_az, vmax_el, accel_az, accel_el, home_az, home_el, north, az_spd, el_spd, deadband;
   bool home_boot, rezero_00, az_inv, el_inv;
   int sg_az, sg_el;
   uint16_t irun, ihold;
@@ -1136,6 +1163,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   irun = g_cfg_irun_ma;
   ihold = g_cfg_ihold_ma;
   use_spreadcycle = g_cfg_use_spreadcycle;
+  deadband = g_cfg_deadband_deg;
   portEXIT_CRITICAL(&g_cfg_mux);
   const steppers::DriverCommunication az_comm = steppers::azCommunication();
   const steppers::DriverCommunication el_comm = steppers::elCommunication();
@@ -1149,7 +1177,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
       "\"az_steps_per_deg\":%.3f,\"el_steps_per_deg\":%.3f,\"az_north_offset_deg\":%.2f,"
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
-      "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,"
+      "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,\"deadband_deg\":%.2f,"
       "\"az_dir_invert\":%s,\"el_dir_invert\":%s,\"sg_th_az\":%d,\"sg_th_el\":%d,"
       "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"az_steps\":%ld,\"el_steps\":%ld,"
       "\"tmc_az_ok\":%s,\"tmc_az_status\":\"%s\",\"tmc_az_code\":%u,\"tmc_az_version\":%u,\"tmc_az_ifcnt\":%u,"
@@ -1167,6 +1195,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(az_spd), static_cast<double>(el_spd), static_cast<double>(north),
       static_cast<double>(vmax_az), static_cast<double>(vmax_el), static_cast<double>(accel_az),
       static_cast<double>(accel_el), static_cast<double>(home_az), static_cast<double>(home_el),
+      static_cast<double>(deadband),
       az_inv ? "true" : "false", el_inv ? "true" : "false", sg_az, sg_el, static_cast<unsigned>(irun),
       static_cast<unsigned>(ihold), use_spreadcycle ? "true" : "false",
       static_cast<long>(steppers::azSteps()),
@@ -1338,6 +1367,7 @@ static void httpHandleClient(WiFiClient& client) {
     float park_az = g_cfg_park_az_deg, park_el = g_cfg_park_el_deg;
     float vmax_az = g_cfg_vmax_az, vmax_el = g_cfg_vmax_el, accel_az = g_cfg_accel_az, accel_el = g_cfg_accel_el;
     float home_az = g_cfg_home_speed_az, home_el = g_cfg_home_speed_el;
+    float deadband = g_cfg_deadband_deg;
     bool home_boot = g_cfg_home_on_boot, rezero_00 = g_cfg_rezero_on_00, az_inv = g_cfg_az_dir_invert,
          el_inv = g_cfg_el_dir_invert;
     int sg_az = g_cfg_sg_th_az, sg_el = g_cfg_sg_th_el;
@@ -1356,7 +1386,8 @@ static void httpHandleClient(WiFiClient& client) {
         !needF("\"vmax_az\"", vmax_az, 0.1f, 100.f) || !needF("\"vmax_el\"", vmax_el, 0.1f, 100.f) ||
         !needF("\"accel_az\"", accel_az, 0.1f, 1000.f) || !needF("\"accel_el\"", accel_el, 0.1f, 1000.f) ||
         !needF("\"home_speed_az\"", home_az, 0.1f, 50.f) ||
-        !needF("\"home_speed_el\"", home_el, 0.1f, 50.f)) {
+        !needF("\"home_speed_el\"", home_el, 0.1f, 50.f) ||
+        !needF("\"deadband_deg\"", deadband, kGotoDeadbandDegMin, kGotoDeadbandDegMax)) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
                       "{\"ok\":false,\"error\":\"bad_value\"}\n");
       return;
@@ -1473,6 +1504,7 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_accel_el = accel_el;
     g_cfg_home_speed_az = home_az;
     g_cfg_home_speed_el = home_el;
+    g_cfg_deadband_deg = deadband;
     g_cfg_home_on_boot = home_boot;
     g_cfg_rezero_on_00 = rezero_00;
     g_cfg_az_dir_invert = az_inv;
@@ -1855,7 +1887,7 @@ static void httpHandleClient(WiFiClient& client) {
     float el = steppers::userElDeg();
     if (axisAz) az = clampAz(az + (dirf > 0 ? step : -step));
     else el += (dirf > 0 ? step : -step);
-    applyTarget(az, el);
+    applyTarget(az, el, false);
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
     return;
   }
