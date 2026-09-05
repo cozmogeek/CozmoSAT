@@ -42,6 +42,7 @@ static void persistSnapshot(const char* text, uint32_t seq) {
   prefs.putString("log", text);
   prefs.putUInt("seq", seq);
   prefs.end();
+  delay(1);
 }
 
 static void trimFrontUnlocked(size_t need) {

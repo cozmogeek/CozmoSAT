@@ -194,6 +194,7 @@ static void persistCfgToPrefs() {
   prefs.putBool("spreadcyc", g_cfg_use_spreadcycle);
   prefs.putFloat("deadband", g_cfg_deadband_deg);
   prefs.end();
+  delay(1);
 }
 
 static void persistPoseNow() {
@@ -204,6 +205,7 @@ static void persistPoseNow() {
   prefs.putInt("az_pos", az);
   prefs.putInt("el_pos", el);
   prefs.end();
+  delay(1);
   g_last_saved_az_steps = az;
   g_last_saved_el_steps = el;
   g_last_pose_save_ms = millis();
@@ -1010,13 +1012,60 @@ static void tcpTask(void* /*param*/) {
   }
 }
 
+// Stream::readStringUntil busy-waits up to client.getTimeout() per character with
+// no yield. That starves IDLE0 (watched by the task WDT) when the UI piles up
+// connections or WiFi is lossy. Read with delay(1) instead.
+static constexpr uint32_t kHttpHeaderTimeoutMs = 400;
+static constexpr size_t kHttpMaxLine = 512;
+static constexpr size_t kHttpWriteChunk = 256;
+
+static void httpWriteRaw(WiFiClient& client, const char* data, size_t len) {
+  size_t off = 0;
+  uint32_t stall_ms = millis();
+  while (off < len && client.connected()) {
+    size_t n = len - off;
+    if (n > kHttpWriteChunk) n = kHttpWriteChunk;
+    const size_t w = client.write(reinterpret_cast<const uint8_t*>(data + off), n);
+    if (w == 0) {
+      if (millis() - stall_ms > 1500) break;
+      delay(1);
+      continue;
+    }
+    stall_ms = millis();
+    off += w;
+    delay(0);
+  }
+}
+
+static bool httpReadLineYielding(WiFiClient& client, String& out, uint32_t deadline_ms) {
+  out = "";
+  while (static_cast<int32_t>(deadline_ms - millis()) > 0 && client.connected()) {
+    if (!client.available()) {
+      delay(1);
+      continue;
+    }
+    while (client.available()) {
+      if (static_cast<int32_t>(deadline_ms - millis()) <= 0) return false;
+      const int c = client.read();
+      if (c < 0) break;
+      if (c == '\n') {
+        if (out.endsWith("\r")) out.remove(out.length() - 1);
+        return true;
+      }
+      if (out.length() < kHttpMaxLine) out += static_cast<char>(c);
+    }
+  }
+  return false;
+}
+
 static void httpWriteSimple(WiFiClient& client, const char* status, const char* ctype, const char* body) {
+  const size_t len = strlen(body);
   client.printf("HTTP/1.1 %s\r\n", status);
   client.print("Connection: close\r\n");
   client.printf("Content-Type: %s\r\n", ctype);
-  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(strlen(body)));
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(len));
   client.print("\r\n");
-  client.print(body);
+  httpWriteRaw(client, body, len);
 }
 
 static void httpWriteProgmem(WiFiClient& client, const char* status, const char* ctype, const char* html) {
@@ -1026,7 +1075,7 @@ static void httpWriteProgmem(WiFiClient& client, const char* status, const char*
   client.printf("Content-Type: %s\r\n", ctype);
   client.printf("Content-Length: %u\r\n", static_cast<unsigned>(len));
   client.print("\r\n");
-  client.print(html);
+  httpWriteRaw(client, html, len);
 }
 
 static bool jsonKeyPresent(const String& body, const char* key) { return body.indexOf(key) >= 0; }
@@ -1288,7 +1337,9 @@ static void httpHandleFirmwareUpload(WiFiClient& client, int contentLength) {
 }
 
 static void httpHandleClient(WiFiClient& client) {
-  String line = client.readStringUntil('\n');
+  const uint32_t deadline = millis() + kHttpHeaderTimeoutMs;
+  String line;
+  if (!httpReadLineYielding(client, line, deadline)) return;
   line.trim();
   if (line.length() == 0) {
     httpWriteSimple(client, "400 Bad Request", "text/plain; charset=utf-8", "bad request\n");
@@ -1303,7 +1354,8 @@ static void httpHandleClient(WiFiClient& client) {
   int contentLength = 0;
   String otaPassword;
   while (client.connected()) {
-    String h = client.readStringUntil('\n');
+    String h;
+    if (!httpReadLineYielding(client, h, deadline)) return;
     h.trim();
     if (h.length() == 0) break;
     String hu = h;
@@ -1902,7 +1954,7 @@ static void httpHandleClient(WiFiClient& client) {
     client.printf("X-Boot-Count: %u\r\n", static_cast<unsigned>(events::bootCount()));
     client.printf("Content-Length: %u\r\n", static_cast<unsigned>(n));
     client.print("\r\n");
-    if (n) client.write(reinterpret_cast<const uint8_t*>(out), n);
+    if (n) httpWriteRaw(client, out, n);
     return;
   }
   if (method == "POST" && path == "/api/events/clear") {
@@ -1930,7 +1982,7 @@ static void httpHandleClient(WiFiClient& client) {
     client.printf("X-Log-Cursor: %u\r\n", static_cast<unsigned>(next));
     client.printf("Content-Length: %u\r\n", static_cast<unsigned>(strlen(out)));
     client.print("\r\n");
-    client.print(out);
+    httpWriteRaw(client, out, strlen(out));
     return;
   }
 
@@ -1944,7 +1996,8 @@ static void httpTask(void* /*param*/) {
   for (;;) {
     WiFiClient client = server.available();
     if (client) {
-      client.setTimeout(100);
+      client.setTimeout(50);
+      client.setNoDelay(true);
       httpHandleClient(client);
       client.stop();
     }

@@ -346,13 +346,51 @@ function setMotionDisabled(estop) {
   });
 }
 
+const FETCH_MS = 2500;
+const POLL_STATUS_MS = 400;
+const POLL_LOG_MS = 1000;
+const POLL_EVENTS_MS = 2500;
+const POLL_MAX_BACKOFF_MS = 20000;
+let pollFails = 0;
+let statusBusy = false;
+let logBusy = false;
+let eventsBusy = false;
+
+function fetchWithTimeout(path, opts, ms) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms || FETCH_MS);
+  const init = Object.assign({cache: "no-store"}, opts || {}, {signal: ctrl.signal});
+  return fetch(path, init).finally(() => clearTimeout(t));
+}
+
+function nextPollDelay(baseMs) {
+  if (document.hidden) return POLL_MAX_BACKOFF_MS;
+  if (pollFails <= 0) return baseMs;
+  return Math.min(POLL_MAX_BACKOFF_MS, baseMs * Math.pow(2, Math.min(pollFails, 5)));
+}
+
+function armPoll(fn, baseMs) {
+  const tick = async () => {
+    const t0 = Date.now();
+    if (!document.hidden) {
+      try { await fn(); } catch (e) {}
+    }
+    const wait = Math.max(50, nextPollDelay(baseMs) - (Date.now() - t0));
+    setTimeout(tick, wait);
+  };
+  tick();
+}
+
 async function post(path, body) {
-  const r = await fetch(path, {
-    method:"POST",
-    headers: body ? {"Content-Type":"application/json"} : undefined,
-    body: body ? JSON.stringify(body) : undefined
-  });
-  return r;
+  try {
+    return await fetchWithTimeout(path, {
+      method: "POST",
+      headers: body ? {"Content-Type": "application/json"} : undefined,
+      body: body ? JSON.stringify(body) : undefined
+    });
+  } catch (e) {
+    return null;
+  }
 }
 
 function stepSize() {
@@ -400,9 +438,13 @@ function showDriverState(id, ok, status, version, ifcnt) {
 }
 
 async function pollStatus() {
+  if (statusBusy) return;
+  statusBusy = true;
   try {
-    const r = await fetch("/api/status");
+    const r = await fetchWithTimeout("/api/status");
+    if (!r.ok) throw new Error("status " + r.status);
     const s = await r.json();
+    pollFails = 0;
     $("connDot").className = "dot ok";
     $("connText").textContent = "Online";
     $("azVal").textContent = (s.az ?? 0).toFixed(2);
@@ -434,8 +476,11 @@ async function pollStatus() {
     }
     if (!calibLoaded) { fillCfg(s); calibLoaded = true; }
   } catch (e) {
+    pollFails++;
     $("connDot").className = "dot bad";
     $("connText").textContent = "Offline";
+  } finally {
+    statusBusy = false;
   }
 }
 
@@ -450,9 +495,11 @@ function logHasSelection() {
 
 async function pollLog() {
   // Appending text rebuilds the node and clears selection — pause while selected.
-  if (logHasSelection()) return;
+  if (logBusy || logHasSelection() || pollFails > 2) return;
+  logBusy = true;
   try {
-    const r = await fetch("/api/log?since=" + logCursor);
+    const r = await fetchWithTimeout("/api/log?since=" + logCursor);
+    if (!r.ok) return;
     const t = await r.text();
     const next = r.headers.get("X-Log-Cursor");
     if (next) logCursor = parseInt(next, 10) || logCursor;
@@ -461,13 +508,19 @@ async function pollLog() {
       log.textContent += t;
       log.scrollTop = log.scrollHeight;
     }
-  } catch (e) {}
+  } catch (e) {
+  } finally {
+    logBusy = false;
+  }
 }
 
 let eventsText = "";
 async function pollEvents() {
+  if (eventsBusy || pollFails > 2) return;
+  eventsBusy = true;
   try {
-    const r = await fetch("/api/events");
+    const r = await fetchWithTimeout("/api/events");
+    if (!r.ok) return;
     const t = await r.text();
     const count = r.headers.get("X-Event-Count") || "?";
     const boot = r.headers.get("X-Boot-Count") || "?";
@@ -479,7 +532,10 @@ async function pollEvents() {
       el.textContent = t || "(no events yet)";
       if (stick) el.scrollTop = el.scrollHeight;
     }
-  } catch (e) {}
+  } catch (e) {
+  } finally {
+    eventsBusy = false;
+  }
 }
 
 $("eventsClearBtn").onclick = async () => {
@@ -585,6 +641,7 @@ $("wrapAzPlus").onclick = () => {
 };
 $("testDriversBtn").onclick = async () => {
   const r = await post("/api/drivers/test");
+  if (!r) { alert("Request failed"); return; }
   const s = await r.json();
   if (!s.az || !s.el) {
     alert(s.error || "Driver test failed");
@@ -644,8 +701,10 @@ if (localStorage.getItem("cfgOpen") === "1") {
 }
 
 $("cfgLoadBtn").onclick = async () => {
-  const r = await fetch("/api/config");
-  fillCfg(await r.json());
+  try {
+    const r = await fetchWithTimeout("/api/config");
+    if (r.ok) fillCfg(await r.json());
+  } catch (e) {}
 };
 $("cfgSaveBtn").onclick = async () => {
   await post("/api/config", {
@@ -679,12 +738,15 @@ $("cfgSetAzBtn").onclick = async () => {
   await post("/api/config", { user_az_deg: wantAz });
 };
 
-setInterval(pollStatus, 300);
-setInterval(pollLog, 800);
-setInterval(pollEvents, 2000);
-pollStatus();
-pollLog();
-pollEvents();
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    pollFails = Math.min(pollFails, 1);
+    pollStatus();
+  }
+});
+armPoll(pollStatus, POLL_STATUS_MS);
+armPoll(pollLog, POLL_LOG_MS);
+armPoll(pollEvents, POLL_EVENTS_MS);
 </script>
 </body>
 </html>
