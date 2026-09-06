@@ -102,6 +102,10 @@ static constexpr uint16_t kTmcMicrosteps = 16;  // 1/16
 // less hash into a nearby antenna. UART GCONF.en_spreadCycle (OR'd with the SPREAD pin
 // if that pin is tied high on the module).
 static constexpr bool kTmcUseSpreadCycleDefault = true;
+// CHOPCONF.toff: 0 = driver disable; 1–15 = off time (NCLK = 12+32*TOFF).
+static constexpr uint8_t kTmcToffMin = 1;
+static constexpr uint8_t kTmcToffMax = 15;
+static constexpr uint8_t kTmcToffDefault = 4;
 
 // Active-low enable on typical TMC2209 breakouts.
 static constexpr bool kStepperEnActiveLow = true;
@@ -166,6 +170,10 @@ static constexpr bool kHomeOnBootDefault = false;
 static constexpr bool kRezeroOnZeroZeroDefault = true;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;
+// After motion stops, drop ENN (same coil-off as e-stop). Off by default so a
+// non-self-locking elevation axis keeps hold current. Opt in from the UI.
+static constexpr bool kIdleDisableDriversDefault = false;
+static constexpr uint32_t kIdleDisableDelayMs = 400;
 
 // StallGuard threshold 0 = disabled. On TMC2209, higher SGTHRS = more sensitive (0–255).
 // Start low (~10–40) and increase until real stalls trip; then back off slightly.

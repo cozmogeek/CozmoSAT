@@ -216,11 +216,17 @@ static const char kIndexHtml[] = R"HTML(
             <label class="pill"><input type="radio" name="cfgChopper" value="stealthchop" />stealthChop (lower RFI)</label>
           </div>
           <div class="muted" style="margin-top:4px">spreadCycle’s current chopping often hashes into VHF/UHF. stealthChop uses smoother PWM and is the first UART try for antenna RFI; switch back if an axis skips under load. Takes effect on Save.</div>
+          <div style="margin-top:10px;max-width:12rem">
+            <div class="muted">TOFF (1–15)</div>
+            <input id="cfgToff" type="number" step="1" min="1" max="15" />
+          </div>
+          <div class="muted" style="margin-top:4px">spreadCycle slow-decay off time. Higher = lower chop rate (often less VHF hash, more current ripple). Default 4 (~12 µs at 12 MHz). 0 is not allowed — it disables the driver.</div>
         </div>
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
         <label class="pill"><input id="cfgRezero00" type="checkbox" /> Re-zero on reed for web Go To 0°,0° (not Hamlib)</label>
+        <label class="pill" title="~0.4s after motion stops, drops ENN (no hold current). Cuts standstill RFI like e-stop. Leave unchecked if the antennas can back-drive elevation."><input id="cfgIdleDis" type="checkbox" /> Disable drivers when idle (no hold)</label>
         <label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert az direction</label>
         <label class="pill"><input id="cfgElInv" type="checkbox" /> Invert el direction</label>
       </div>
@@ -421,10 +427,12 @@ function fillCfg(s) {
   if ($("cfgIrun")) $("cfgIrun").value = s.irun_ma;
   if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
   if ($("cfgDeadband")) $("cfgDeadband").value = s.deadband_deg;
+  if ($("cfgToff")) $("cfgToff").value = s.toff;
   const chop = document.querySelector('input[name="cfgChopper"][value="' + (s.use_spreadcycle ? "spreadcycle" : "stealthchop") + '"]');
   if (chop) chop.checked = true;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
   if ($("cfgRezero00")) $("cfgRezero00").checked = !!s.rezero_on_00;
+  if ($("cfgIdleDis")) $("cfgIdleDis").checked = !!s.idle_disable_drivers;
   if ($("cfgAzInv")) $("cfgAzInv").checked = !!s.az_dir_invert;
   if ($("cfgElInv")) $("cfgElInv").checked = !!s.el_dir_invert;
 }
@@ -725,8 +733,10 @@ $("cfgSaveBtn").onclick = async () => {
     ihold_ma: parseInt($("cfgIhold").value||"600",10),
     deadband_deg: parseFloat($("cfgDeadband").value||"0.5"),
     use_spreadcycle: (document.querySelector('input[name="cfgChopper"]:checked')||{}).value !== "stealthchop",
+    toff: parseInt($("cfgToff").value||"4",10),
     home_on_boot: $("cfgHomeBoot").checked,
     rezero_on_00: $("cfgRezero00").checked,
+    idle_disable_drivers: $("cfgIdleDis").checked,
     az_dir_invert: $("cfgAzInv").checked,
     el_dir_invert: $("cfgElInv").checked
   });

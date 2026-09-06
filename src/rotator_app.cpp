@@ -75,6 +75,8 @@ static int g_cfg_sg_th_el = kStallGuardThElDefault;
 static uint16_t g_cfg_irun_ma = kTmcRunCurrentMaDefault;
 static uint16_t g_cfg_ihold_ma = kTmcHoldCurrentMaDefault;
 static bool g_cfg_use_spreadcycle = kTmcUseSpreadCycleDefault;
+static uint8_t g_cfg_toff = kTmcToffDefault;
+static bool g_cfg_idle_disable = kIdleDisableDriversDefault;
 static float g_cfg_deadband_deg = kGotoDeadbandDegDefault;
 
 static constexpr const char kPrefNamespace[] = "rotcfg";
@@ -83,6 +85,7 @@ static int32_t g_last_saved_az_steps = 0;
 static int32_t g_last_saved_el_steps = 0;
 static uint32_t g_last_pose_save_ms = 0;
 static float g_prev_user_az_for_zero = 0.0f;
+static uint32_t g_idle_disable_since_ms = 0;
 
 static void persistCfgToPrefs();
 static void pushMotionConfig();
@@ -148,6 +151,13 @@ static void loadCfgFromPrefs() {
   g_cfg_irun_ma = static_cast<uint16_t>(prefs.getUInt("irun", kTmcRunCurrentMaDefault));
   g_cfg_ihold_ma = static_cast<uint16_t>(prefs.getUInt("ihold", kTmcHoldCurrentMaDefault));
   g_cfg_use_spreadcycle = prefs.getBool("spreadcyc", kTmcUseSpreadCycleDefault);
+  {
+    unsigned t = prefs.getUInt("toff", kTmcToffDefault);
+    if (t < kTmcToffMin) t = kTmcToffMin;
+    if (t > kTmcToffMax) t = kTmcToffMax;
+    g_cfg_toff = static_cast<uint8_t>(t);
+  }
+  g_cfg_idle_disable = prefs.getBool("idle_dis", kIdleDisableDriversDefault);
   g_cfg_deadband_deg = prefs.getFloat("deadband", kGotoDeadbandDegDefault);
   if (g_cfg_deadband_deg < kGotoDeadbandDegMin) g_cfg_deadband_deg = kGotoDeadbandDegMin;
   if (g_cfg_deadband_deg > kGotoDeadbandDegMax) g_cfg_deadband_deg = kGotoDeadbandDegMax;
@@ -192,6 +202,8 @@ static void persistCfgToPrefs() {
   prefs.putUInt("irun", g_cfg_irun_ma);
   prefs.putUInt("ihold", g_cfg_ihold_ma);
   prefs.putBool("spreadcyc", g_cfg_use_spreadcycle);
+  prefs.putUInt("toff", g_cfg_toff);
+  prefs.putBool("idle_dis", g_cfg_idle_disable);
   prefs.putFloat("deadband", g_cfg_deadband_deg);
   prefs.end();
   delay(1);
@@ -244,6 +256,7 @@ static void pushMotionConfig() {
   cfg.irun_ma = g_cfg_irun_ma;
   cfg.ihold_ma = g_cfg_ihold_ma;
   cfg.use_spreadcycle = g_cfg_use_spreadcycle;
+  cfg.toff = g_cfg_toff;
   portEXIT_CRITICAL(&g_cfg_mux);
   steppers::applyConfig(cfg);
 }
@@ -756,6 +769,23 @@ static void controlTask(void* /*param*/) {
     g_prev_user_az_for_zero = azNow;
     maybeSavePose(false);
 
+    bool idle_disable = false;
+    portENTER_CRITICAL(&g_cfg_mux);
+    idle_disable = g_cfg_idle_disable;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    const bool keep_coils_on =
+        home::busy() || g_pending_post_home || g_pending_after_el_home || g_manual_el_cal_active ||
+        g_az_unwind_pending || g_move_dir != 0 || g_has_target || steppers::isRunning();
+    if (idle_disable && !keep_coils_on) {
+      if (g_idle_disable_since_ms == 0) g_idle_disable_since_ms = millis();
+      if (steppers::driversEnabled() &&
+          (millis() - g_idle_disable_since_ms) >= kIdleDisableDelayMs) {
+        steppers::setDriversEnabled(false);
+      }
+    } else {
+      g_idle_disable_since_ms = 0;
+    }
+
     vTaskDelay(pdMS_TO_TICKS(kControlPeriodMs));
   }
 }
@@ -841,7 +871,13 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
   if (line.length() == 0) return;
   if (line[0] == '#') return;
 
-  logbuf::printf("rotctl: %s\n", line.c_str());
+  // get_pos is polled constantly; keep P / set_pos in the web UI log.
+  String cmd = line;
+  cmd.toLowerCase();
+  const bool is_get_pos = (line == "p") || (cmd == "\\get_pos") || cmd.startsWith("\\get_pos ");
+  if (!is_get_pos) {
+    logbuf::printf("rotctl: %s\n", line.c_str());
+  }
 
   if (g_estop) {
     sendRprt(client, kRigEnavail);
@@ -1187,9 +1223,10 @@ static String httpReadBody(WiFiClient& client, int contentLength) {
 
 static void fillStatusJson(char* buf, size_t cap) {
   float paz, pel, vmax_az, vmax_el, accel_az, accel_el, home_az, home_el, north, az_spd, el_spd, deadband;
-  bool home_boot, rezero_00, az_inv, el_inv;
+  bool home_boot, rezero_00, az_inv, el_inv, idle_disable;
   int sg_az, sg_el;
   uint16_t irun, ihold;
+  uint8_t toff;
   bool use_spreadcycle;
   portENTER_CRITICAL(&g_cfg_mux);
   paz = g_cfg_park_az_deg;
@@ -1205,6 +1242,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   el_spd = g_cfg_el_steps_per_deg;
   home_boot = g_cfg_home_on_boot;
   rezero_00 = g_cfg_rezero_on_00;
+  idle_disable = g_cfg_idle_disable;
   az_inv = g_cfg_az_dir_invert;
   el_inv = g_cfg_el_dir_invert;
   sg_az = g_cfg_sg_th_az;
@@ -1212,6 +1250,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   irun = g_cfg_irun_ma;
   ihold = g_cfg_ihold_ma;
   use_spreadcycle = g_cfg_use_spreadcycle;
+  toff = g_cfg_toff;
   deadband = g_cfg_deadband_deg;
   portEXIT_CRITICAL(&g_cfg_mux);
   const steppers::DriverCommunication az_comm = steppers::azCommunication();
@@ -1220,7 +1259,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   snprintf(
       buf, cap,
       "{\"ok\":true,\"az\":%.3f,\"el\":%.3f,\"target_az\":%.3f,\"target_el\":%.3f,\"has_target\":%s,"
-      "\"stopped\":%s,\"estop\":%s,\"remote_lock\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"home_phase\":\"%s\","
+      "\"stopped\":%s,\"estop\":%s,\"remote_lock\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"idle_disable_drivers\":%s,\"home_phase\":\"%s\","
       "\"home_error\":\"%s\",\"running\":%s,\"stalled\":%s,\"az_stalled\":%s,\"el_stalled\":%s,"
       "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,\"az_at_min\":%s,\"az_at_max\":%s,"
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
@@ -1228,14 +1267,14 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
       "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,\"deadband_deg\":%.2f,"
       "\"az_dir_invert\":%s,\"el_dir_invert\":%s,\"sg_th_az\":%d,\"sg_th_el\":%d,"
-      "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"az_steps\":%ld,\"el_steps\":%ld,"
+      "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"toff\":%u,\"az_steps\":%ld,\"el_steps\":%ld,"
       "\"tmc_az_ok\":%s,\"tmc_az_status\":\"%s\",\"tmc_az_code\":%u,\"tmc_az_version\":%u,\"tmc_az_ifcnt\":%u,"
       "\"tmc_el_ok\":%s,\"tmc_el_status\":\"%s\",\"tmc_el_code\":%u,\"tmc_el_version\":%u,\"tmc_el_ifcnt\":%u}\n",
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
       static_cast<double>(g_target_az), static_cast<double>(g_target_el), g_has_target ? "true" : "false",
       g_stopped ? "true" : "false", g_estop ? "true" : "false", g_remote_lock ? "true" : "false",
       home::isHomed() ? "true" : "false",
-      home_boot ? "true" : "false", rezero_00 ? "true" : "false", home::phaseName(), home::lastError(),
+      home_boot ? "true" : "false", rezero_00 ? "true" : "false", idle_disable ? "true" : "false", home::phaseName(), home::lastError(),
       steppers::isRunning() ? "true" : "false", steppers::stalled() ? "true" : "false",
       steppers::azStalled() ? "true" : "false", steppers::elStalled() ? "true" : "false",
       limits::reedActive() ? "true" : "false", limits::elMinActive() ? "true" : "false",
@@ -1246,7 +1285,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(accel_el), static_cast<double>(home_az), static_cast<double>(home_el),
       static_cast<double>(deadband),
       az_inv ? "true" : "false", el_inv ? "true" : "false", sg_az, sg_el, static_cast<unsigned>(irun),
-      static_cast<unsigned>(ihold), use_spreadcycle ? "true" : "false",
+      static_cast<unsigned>(ihold), use_spreadcycle ? "true" : "false", static_cast<unsigned>(toff),
       static_cast<long>(steppers::azSteps()),
       static_cast<long>(steppers::elSteps()), az_comm.ok ? "true" : "false",
       steppers::communicationText(az_comm.test_code), static_cast<unsigned>(az_comm.test_code),
@@ -1421,10 +1460,11 @@ static void httpHandleClient(WiFiClient& client) {
     float home_az = g_cfg_home_speed_az, home_el = g_cfg_home_speed_el;
     float deadband = g_cfg_deadband_deg;
     bool home_boot = g_cfg_home_on_boot, rezero_00 = g_cfg_rezero_on_00, az_inv = g_cfg_az_dir_invert,
-         el_inv = g_cfg_el_dir_invert;
+         el_inv = g_cfg_el_dir_invert, idle_disable = g_cfg_idle_disable;
     int sg_az = g_cfg_sg_th_az, sg_el = g_cfg_sg_th_el;
     uint16_t irun = g_cfg_irun_ma, ihold = g_cfg_ihold_ma;
     bool use_spreadcycle = g_cfg_use_spreadcycle;
+    uint8_t toff = g_cfg_toff;
     portEXIT_CRITICAL(&g_cfg_mux);
 
     bool set_user_az = false;
@@ -1482,6 +1522,12 @@ static void httpHandleClient(WiFiClient& client) {
       return;
     }
     if (found) any = true;
+    if (!parseJsonBoolField(body, "\"idle_disable_drivers\"", idle_disable, found)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (found) any = true;
 
     if (jsonKeyPresent(body, "\"sg_th_az\"")) {
       float v = 0;
@@ -1529,6 +1575,16 @@ static void httpHandleClient(WiFiClient& client) {
       return;
     }
     if (found) any = true;
+    if (jsonKeyPresent(body, "\"toff\"")) {
+      float v = 0;
+      if (!parseJsonNumber(body, "\"toff\"", v) || v < kTmcToffMin || v > kTmcToffMax) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_toff\"}\n");
+        return;
+      }
+      toff = static_cast<uint8_t>(v);
+      any = true;
+    }
 
     if (!any) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
@@ -1559,6 +1615,7 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_deadband_deg = deadband;
     g_cfg_home_on_boot = home_boot;
     g_cfg_rezero_on_00 = rezero_00;
+    g_cfg_idle_disable = idle_disable;
     g_cfg_az_dir_invert = az_inv;
     g_cfg_el_dir_invert = el_inv;
     g_cfg_sg_th_az = sg_az;
@@ -1566,9 +1623,13 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_irun_ma = irun;
     g_cfg_ihold_ma = ihold;
     g_cfg_use_spreadcycle = use_spreadcycle;
+    g_cfg_toff = toff;
     portEXIT_CRITICAL(&g_cfg_mux);
     pushMotionConfig();
     persistCfgToPrefs();
+    if (!g_estop && !idle_disable) {
+      steppers::setDriversEnabled(true);
+    }
 
     if (set_user_az) {
       // Apply after north offset / steps-per-deg so conversion uses the new config.

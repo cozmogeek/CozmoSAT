@@ -72,8 +72,11 @@ static void writeEnablePin(bool enabled) {
 }
 
 static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16_t ihold) {
+  uint8_t toff = g_cfg.toff;
+  if (toff < kTmcToffMin) toff = kTmcToffMin;
+  if (toff > kTmcToffMax) toff = kTmcToffMax;
   drv.begin();
-  drv.toff(4);
+  drv.toff(toff);
   drv.blank_time(24);
   drv.rms_current(irun, static_cast<float>(ihold) / static_cast<float>(irun > 0 ? irun : 1));
   drv.microsteps(kTmcMicrosteps);
@@ -109,7 +112,10 @@ static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, 
   if (result.version == 0x21) {
     // Confirm the interface counter moves after a register write.
     const uint8_t before = result.ifcnt;
-    drv.toff(4);
+    uint8_t toff = g_cfg.toff;
+    if (toff < kTmcToffMin) toff = kTmcToffMin;
+    if (toff > kTmcToffMax) toff = kTmcToffMax;
+    drv.toff(toff);
     delay(2);
     result.ifcnt = drv.IFCNT();
     result.version = drv.version();
@@ -162,6 +168,7 @@ bool begin() {
   g_cfg.irun_ma = kTmcRunCurrentMaDefault;
   g_cfg.ihold_ma = kTmcHoldCurrentMaDefault;
   g_cfg.use_spreadcycle = kTmcUseSpreadCycleDefault;
+  g_cfg.toff = kTmcToffDefault;
 
   // Enable drivers before UART test — some modules won't answer with ENN high.
   writeEnablePin(true);
@@ -201,8 +208,9 @@ void applyConfig(const MotionConfig& cfg) {
   applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
   applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
   applySpeedAccel();
-  logbuf::printf("steppers: chopper=%s irun=%umA ihold=%umA\n",
+  logbuf::printf("steppers: chopper=%s toff=%u irun=%umA ihold=%umA\n",
                  g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop",
+                 static_cast<unsigned>(g_cfg.toff),
                  static_cast<unsigned>(g_cfg.irun_ma), static_cast<unsigned>(g_cfg.ihold_ma));
 }
 
@@ -243,7 +251,9 @@ DriverCommunication elCommunication() { return g_el_comm; }
 
 void setDriversEnabled(bool enabled) {
   if (!enabled) forceStop();
+  const bool was = g_drivers_enabled;
   writeEnablePin(enabled);
+  if (enabled && !was) delay(2);
 }
 
 bool driversEnabled() { return g_drivers_enabled; }
