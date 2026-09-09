@@ -53,6 +53,9 @@ static float g_pending_post_home_el = 0.0f;
 static bool g_az_unwind_pending = false;
 static bool g_az_unwind_seen_run = false;
 static bool g_az_limit_logged = false;
+static bool g_prev_el_max = false;
+static bool g_prev_az_min = false;
+static bool g_prev_az_max = false;
 
 static portMUX_TYPE g_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static float g_cfg_az_steps_per_deg = kAzStepsPerDegDefault;
@@ -286,25 +289,34 @@ static void applyTarget(float az, float el, bool allow_zero_rezero) {
                    static_cast<double>(az));
   }
 
+  bool want_rezero = false;
+  if (allow_zero_rezero && fabsf(az) <= kAngleEpsilonDeg && fabsf(el) <= kAngleEpsilonDeg) {
+    bool rezero_on_00 = false;
+    portENTER_CRITICAL(&g_cfg_mux);
+    rezero_on_00 = g_cfg_rezero_on_00;
+    portEXIT_CRITICAL(&g_cfg_mux);
+    want_rezero = rezero_on_00;
+  }
+
+  // Tracking apps often spam P 0 0 between passes — keep an in-progress 0,0 rezero.
+  if (want_rezero && (g_pending_post_home || g_pending_after_el_home) &&
+      fabsf(g_pending_post_home_el) <= kAngleEpsilonDeg) {
+    return;
+  }
+
   const float db = cfgDeadbandDeg();
   const float cur_az = steppers::userAzDeg();
   const float cur_el = steppers::userElDeg();
-  // Already close enough: do not start a reed/endstop home (that used to fire on
-  // idle Hamlib P 0 0 / near-zero tracking updates once the twitch loop stopped).
-  if (!home::busy() && !steppers::isRunning() &&
+  // Already close enough: skip normal gotos. Do not skip an intentional 0,0 rezero —
+  // that is how between-pass parking re-hits the reed/endstop after slip.
+  if (!want_rezero && !home::busy() && !steppers::isRunning() &&
       fabsf(az - cur_az) <= db && fabsf(el - cur_el) <= db) {
     g_has_target = false;
     g_stopped = true;
     return;
   }
 
-  bool rezero_on_00 = false;
-  if (allow_zero_rezero) {
-    portENTER_CRITICAL(&g_cfg_mux);
-    rezero_on_00 = g_cfg_rezero_on_00;
-    portEXIT_CRITICAL(&g_cfg_mux);
-  }
-  if (rezero_on_00 && fabsf(az) <= kAngleEpsilonDeg && fabsf(el) <= kAngleEpsilonDeg) {
+  if (want_rezero) {
     cancelHomeForNewCommand("goto");
     if (startAzRezeroThenEl(el, "goto 0,0")) return;
   }
@@ -528,6 +540,35 @@ static void controlTask(void* /*param*/) {
   for (;;) {
     // Sample switches once per tick; home::tick() must not re-sample (would clear edges).
     limits::sampleEdges();
+
+    // El max / az ±270 are not header lights; log once when first reached.
+    // Check el-max before home::tick() so cal's CalElToMax phase is still current.
+    {
+      const bool el_max = limits::elMaxActive();
+      const bool cal_seeking_el_max = (home::phase() == home::Phase::CalElToMax);
+      const bool manual_seeking_el_max = g_manual_el_cal_active && g_manual_el_jog_dir > 0;
+      if (el_max && !g_prev_el_max && !cal_seeking_el_max && !manual_seeking_el_max) {
+        events::addf("WARN", "el max endstop hit el=%.2f",
+                     static_cast<double>(steppers::userElDeg()));
+      }
+      g_prev_el_max = el_max;
+
+      const bool az_min = steppers::azAtMin();
+      const bool az_max = steppers::azAtMax();
+      if (!g_az_unwind_pending) {
+        if (az_min && !g_prev_az_min) {
+          events::addf("WARN", "az travel limit hit -270 az=%.2f",
+                       static_cast<double>(steppers::userAzDeg()));
+        }
+        if (az_max && !g_prev_az_max) {
+          events::addf("WARN", "az travel limit hit +270 az=%.2f",
+                       static_cast<double>(steppers::userAzDeg()));
+        }
+      }
+      g_prev_az_min = az_min;
+      g_prev_az_max = az_max;
+    }
+
     home::tick();
 
     if (home::azHomeComplete()) {
@@ -911,7 +952,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         sendRprt(client, kRigEinval);
         return;
       }
-      applyTarget(az, el, false);
+      applyTarget(az, el);
       sendRprt(client, kRigOk);
       return;
     }
@@ -976,7 +1017,7 @@ static void handleLine(WiFiClient& client, const String& lineIn) {
         sendRprt(client, kRigEinval);
         return;
       }
-      applyTarget(az, el, false);
+      applyTarget(az, el);
       sendRprt(client, kRigOk);
       break;
     }

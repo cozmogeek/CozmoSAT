@@ -56,8 +56,8 @@ Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2).
 
 - **Azimuth:** signed **−270°…+270°**, **0° = north** (center of 540° travel). There is no physical az endstop; jog/home/step hard-stop at the edges. Absolute goto (Hamlib `P` / `/api/goto`) folds out-of-window targets by ±360° (e.g. 300° → −60°) and moves linearly in the window — from +270 that is the long way around, not past +270. Manual force-unwind (±360°) is the only motion allowed past the window.
 - Reed (approach from the left) is mechanical index zero. NVS `az_north_offset_deg` is degrees rotated **right** from reed to north.
-- **Elevation:** **0°…90°**. Homed on the min switch; max switch aborts upward motion. Explicit home/park uses **home speed el** (default 3°/s, half that within 8° of 0°). A **goto** to ~0° uses the same capped speed; tracking gotos above 8° use **max speed el**.
-- Commanding a new az/el (Hamlib `P` / `/api/goto`) or a continuous move while park/home is running **cancels** the home sequence so tracking can take over immediately.
+- **Elevation:** **0°…90°**. Homed on the min switch; max switch aborts upward motion. Explicit home/park and **Goto 0,0** rezero use **home speed el** (default 3°/s, half that within 8° of 0°). Other gotos toward ~0° also cap to that speed; tracking gotos above 8° use **max speed el**.
+- Commanding a new non-zero az/el (Hamlib `P` / `/api/goto`) or a continuous move while park/home/0,0-rezero is running **cancels** the home sequence so tracking can take over immediately. Repeated `P 0 0` while already rezeroing is ignored.
 
 ## Bring-up
 
@@ -109,7 +109,7 @@ After WiFi connects, SNTP sets the clock (`NTP_TZ`, default America/Los_Angeles)
 
 Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `deadband`, `home_boot`, `rezero_00`, `idle_dis`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun`, `ihold`, `spreadcyc`, `toff`, `rem_lock`.
 
-Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.05…10): while idle, ignore Hamlib/web gotos that are already this close on both axes, and treat a move as arrived. Updates while the motors are running still retarget so tracking can lead. Does not apply to jog/home/cal. Hamlib `P`/`set_pos` is always a goto (never a reed home); **Park** (`K` / `/api/park`) and web **Go To 0,0** with the re-zero checkbox still home.
+Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.05…10): while idle, ignore Hamlib/web gotos that are already this close on both axes, and treat a move as arrived. Updates while the motors are running still retarget so tracking can lead. Does not apply to jog/home/cal. With **rezero_on_00** (default on), Hamlib `P 0 0` / web **Go To 0,0** homes az reed then el min (deadband does not suppress that); any later non-zero goto or jog cancels the home so tracking can take over. **Park** (`K` / `/api/park`) always homes the same way.
 
 **Disable drivers when idle** (default **off**, NVS `idle_dis`, JSON `idle_disable_drivers`): when checked, ~400 ms after motion stops ENN is dropped so coils are off (same standstill RFI cut as e-stop, **no hold torque**). Next goto/jog/home re-enables. Leave off if elevation can sag under the antenna load.
 

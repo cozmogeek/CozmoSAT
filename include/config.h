@@ -166,7 +166,8 @@ static constexpr float kElHomeSlowApproachDeg = 8.0f;
 static constexpr float kHomeSlowSpeedScale = 0.5f;
 
 static constexpr bool kHomeOnBootDefault = false;
-// When true, web Go To ~0°,0° homes on the reed first. Hamlib set_pos never rezeros.
+// When true, Goto ~0°,0° (Hamlib P / web) homes az reed then el min before finishing.
+// Cancelled immediately if any other az/el target or jog arrives.
 static constexpr bool kRezeroOnZeroZeroDefault = true;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;

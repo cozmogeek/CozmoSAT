@@ -89,10 +89,7 @@ static const char kIndexHtml[] = R"HTML(
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
         <div class="pill" title="Azimuth reed switch"><span id="limReed" class="lim"></span><span class="muted">Reed</span></div>
-        <div class="pill" title="Azimuth −270° software travel limit"><span id="limAzMin" class="lim"></span><span class="muted">Az −270</span></div>
-        <div class="pill" title="Azimuth +270° software travel limit"><span id="limAzMax" class="lim"></span><span class="muted">Az +270</span></div>
         <div class="pill" title="Elevation min (0°) endstop"><span id="limElMin" class="lim"></span><span class="muted">El min</span></div>
-        <div class="pill" title="Elevation max (90°) endstop"><span id="limElMax" class="lim"></span><span class="muted">El max</span></div>
         <div class="pill"><span class="muted">E-Stop</span>&nbsp;<strong id="estopState">UNKNOWN</strong></div>
         <button id="estopBtn" class="estop" title="Engage E-Stop">STOP</button>
         <button id="estopRelease" class="btn">Release</button>
@@ -225,7 +222,7 @@ static const char kIndexHtml[] = R"HTML(
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
-        <label class="pill"><input id="cfgRezero00" type="checkbox" /> Re-zero on reed for web Go To 0°,0° (not Hamlib)</label>
+        <label class="pill" title="Hamlib P 0 0 and web Go To 0,0 home az reed then el min. Cancelled if any other goto/jog arrives."><input id="cfgRezero00" type="checkbox" /> Re-zero on Goto 0°,0° (Hamlib + web)</label>
         <label class="pill" title="~0.4s after motion stops, drops ENN (no hold current). Cuts standstill RFI like e-stop. Leave unchecked if the antennas can back-drive elevation."><input id="cfgIdleDis" type="checkbox" /> Disable drivers when idle (no hold)</label>
         <label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert az direction</label>
         <label class="pill"><input id="cfgElInv" type="checkbox" /> Invert el direction</label>
@@ -462,10 +459,7 @@ async function pollStatus() {
     $("remoteLockState").style.color = s.remote_lock ? "var(--danger)" : "";
     setMotionDisabled(!!s.estop);
     $("limReed").className = "lim" + (s.reed ? " on" : "");
-    $("limAzMin").className = "lim" + (s.az_at_min ? " on" : "");
-    $("limAzMax").className = "lim" + (s.az_at_max ? " on" : "");
     $("limElMin").className = "lim" + (s.el_min ? " on" : "");
-    $("limElMax").className = "lim" + (s.el_max ? " on" : "");
     $("homeInfo").textContent = s.homed ? "homed" : ("home:" + (s.home_phase || "?"));
     showDriverState("tmcAzState", s.tmc_az_ok, s.tmc_az_status, s.tmc_az_version, s.tmc_az_ifcnt);
     showDriverState("tmcElState", s.tmc_el_ok, s.tmc_el_status, s.tmc_el_version, s.tmc_el_ifcnt);
