@@ -218,6 +218,24 @@ static const char kIndexHtml[] = R"HTML(
             <input id="cfgToff" type="number" step="1" min="1" max="15" />
           </div>
           <div class="muted" style="margin-top:4px">spreadCycle slow-decay off time. Higher = lower chop rate (often less VHF hash, more current ripple). Default 4 (~12 µs at 12 MHz). 0 is not allowed — it disables the driver.</div>
+          <div class="muted" style="margin-top:10px">TBL blank time (clocks)</div>
+          <div class="steps" style="margin-top:6px">
+            <label class="pill"><input type="radio" name="cfgTbl" value="16" />16</label>
+            <label class="pill"><input type="radio" name="cfgTbl" value="24" checked />24</label>
+            <label class="pill"><input type="radio" name="cfgTbl" value="36" />36</label>
+            <label class="pill"><input type="radio" name="cfgTbl" value="54" />54</label>
+          </div>
+          <div class="grid2" style="margin-top:10px">
+            <div>
+              <div class="muted">HSTRT (0–7)</div>
+              <input id="cfgHstrt" type="number" step="1" min="0" max="7" />
+            </div>
+            <div>
+              <div class="muted">HEND (0–15)</div>
+              <input id="cfgHend" type="number" step="1" min="0" max="15" />
+            </div>
+          </div>
+          <div class="muted" style="margin-top:4px">spreadCycle comparator. TBL is blanking after each switch (default 24). HSTRT adds 1…8 to hysteresis; HEND is −3…+12 (register 0–15, default 5 / 0). Takes effect on Save.</div>
         </div>
       </div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
@@ -425,6 +443,10 @@ function fillCfg(s) {
   if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
   if ($("cfgDeadband")) $("cfgDeadband").value = s.deadband_deg;
   if ($("cfgToff")) $("cfgToff").value = s.toff;
+  const tbl = document.querySelector('input[name="cfgTbl"][value="' + (s.tbl || 24) + '"]');
+  if (tbl) tbl.checked = true;
+  if ($("cfgHstrt")) $("cfgHstrt").value = s.hstrt;
+  if ($("cfgHend")) $("cfgHend").value = s.hend;
   const chop = document.querySelector('input[name="cfgChopper"][value="' + (s.use_spreadcycle ? "spreadcycle" : "stealthchop") + '"]');
   if (chop) chop.checked = true;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
@@ -728,6 +750,9 @@ $("cfgSaveBtn").onclick = async () => {
     deadband_deg: parseFloat($("cfgDeadband").value||"0.5"),
     use_spreadcycle: (document.querySelector('input[name="cfgChopper"]:checked')||{}).value !== "stealthchop",
     toff: parseInt($("cfgToff").value||"4",10),
+    tbl: parseInt((document.querySelector('input[name="cfgTbl"]:checked')||{}).value||"24",10),
+    hstrt: parseInt($("cfgHstrt").value||"5",10),
+    hend: parseInt($("cfgHend").value||"0",10),
     home_on_boot: $("cfgHomeBoot").checked,
     rezero_on_00: $("cfgRezero00").checked,
     idle_disable_drivers: $("cfgIdleDis").checked,

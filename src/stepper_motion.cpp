@@ -71,13 +71,35 @@ static void writeEnablePin(bool enabled) {
   g_drivers_enabled = enabled;
 }
 
+static uint8_t clampToff(uint8_t t) {
+  if (t < kTmcToffMin) return kTmcToffMin;
+  if (t > kTmcToffMax) return kTmcToffMax;
+  return t;
+}
+
+static uint8_t clampTbl(uint8_t t) {
+  if (t == 16 || t == 24 || t == 36 || t == 54) return t;
+  return kTmcTblDefault;
+}
+
+static uint8_t clampHstrt(uint8_t t) {
+  return t > kTmcHstrtMax ? kTmcHstrtMax : t;
+}
+
+static uint8_t clampHend(uint8_t t) {
+  return t > kTmcHendMax ? kTmcHendMax : t;
+}
+
 static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16_t ihold) {
-  uint8_t toff = g_cfg.toff;
-  if (toff < kTmcToffMin) toff = kTmcToffMin;
-  if (toff > kTmcToffMax) toff = kTmcToffMax;
+  const uint8_t toff = clampToff(g_cfg.toff);
+  const uint8_t tbl = clampTbl(g_cfg.tbl);
+  const uint8_t hstrt = clampHstrt(g_cfg.hstrt);
+  const uint8_t hend = clampHend(g_cfg.hend);
   drv.begin();
   drv.toff(toff);
-  drv.blank_time(24);
+  drv.blank_time(tbl);
+  drv.hstrt(hstrt);
+  drv.hend(hend);
   drv.rms_current(irun, static_cast<float>(ihold) / static_cast<float>(irun > 0 ? irun : 1));
   drv.microsteps(kTmcMicrosteps);
   drv.en_spreadCycle(g_cfg.use_spreadcycle);
@@ -112,10 +134,7 @@ static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, 
   if (result.version == 0x21) {
     // Confirm the interface counter moves after a register write.
     const uint8_t before = result.ifcnt;
-    uint8_t toff = g_cfg.toff;
-    if (toff < kTmcToffMin) toff = kTmcToffMin;
-    if (toff > kTmcToffMax) toff = kTmcToffMax;
-    drv.toff(toff);
+    drv.toff(clampToff(g_cfg.toff));
     delay(2);
     result.ifcnt = drv.IFCNT();
     result.version = drv.version();
@@ -169,6 +188,9 @@ bool begin() {
   g_cfg.ihold_ma = kTmcHoldCurrentMaDefault;
   g_cfg.use_spreadcycle = kTmcUseSpreadCycleDefault;
   g_cfg.toff = kTmcToffDefault;
+  g_cfg.tbl = kTmcTblDefault;
+  g_cfg.hstrt = kTmcHstrtDefault;
+  g_cfg.hend = kTmcHendDefault;
 
   // Enable drivers before UART test — some modules won't answer with ENN high.
   writeEnablePin(true);
@@ -208,9 +230,10 @@ void applyConfig(const MotionConfig& cfg) {
   applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
   applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
   applySpeedAccel();
-  logbuf::printf("steppers: chopper=%s toff=%u irun=%umA ihold=%umA\n",
+  logbuf::printf("steppers: chopper=%s toff=%u tbl=%u hstrt=%u hend=%u irun=%umA ihold=%umA\n",
                  g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop",
-                 static_cast<unsigned>(g_cfg.toff),
+                 static_cast<unsigned>(g_cfg.toff), static_cast<unsigned>(g_cfg.tbl),
+                 static_cast<unsigned>(g_cfg.hstrt), static_cast<unsigned>(g_cfg.hend),
                  static_cast<unsigned>(g_cfg.irun_ma), static_cast<unsigned>(g_cfg.ihold_ma));
 }
 

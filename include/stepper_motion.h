@@ -20,6 +20,9 @@ struct MotionConfig {
   uint16_t ihold_ma = 600;
   bool use_spreadcycle = true;
   uint8_t toff = 4;
+  uint8_t tbl = 24;
+  uint8_t hstrt = 5;
+  uint8_t hend = 0;
 };
 
 struct DriverCommunication {

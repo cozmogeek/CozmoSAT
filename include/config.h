@@ -106,6 +106,15 @@ static constexpr bool kTmcUseSpreadCycleDefault = true;
 static constexpr uint8_t kTmcToffMin = 1;
 static constexpr uint8_t kTmcToffMax = 15;
 static constexpr uint8_t kTmcToffDefault = 4;
+// CHOPCONF.tbl comparator blank time: 16, 24, 36, or 54 clocks (TMCStepper blank_time()).
+static constexpr uint8_t kTmcTblDefault = 24;
+// CHOPCONF.hstrt 0–7 (adds 1…8 to hysteresis); hend 0–15 (−3…+12).
+static constexpr uint8_t kTmcHstrtMin = 0;
+static constexpr uint8_t kTmcHstrtMax = 7;
+static constexpr uint8_t kTmcHstrtDefault = 5;
+static constexpr uint8_t kTmcHendMin = 0;
+static constexpr uint8_t kTmcHendMax = 15;
+static constexpr uint8_t kTmcHendDefault = 0;
 
 // Active-low enable on typical TMC2209 breakouts.
 static constexpr bool kStepperEnActiveLow = true;

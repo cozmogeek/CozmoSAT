@@ -79,6 +79,9 @@ static uint16_t g_cfg_irun_ma = kTmcRunCurrentMaDefault;
 static uint16_t g_cfg_ihold_ma = kTmcHoldCurrentMaDefault;
 static bool g_cfg_use_spreadcycle = kTmcUseSpreadCycleDefault;
 static uint8_t g_cfg_toff = kTmcToffDefault;
+static uint8_t g_cfg_tbl = kTmcTblDefault;
+static uint8_t g_cfg_hstrt = kTmcHstrtDefault;
+static uint8_t g_cfg_hend = kTmcHendDefault;
 static bool g_cfg_idle_disable = kIdleDisableDriversDefault;
 static float g_cfg_deadband_deg = kGotoDeadbandDegDefault;
 
@@ -160,6 +163,18 @@ static void loadCfgFromPrefs() {
     if (t > kTmcToffMax) t = kTmcToffMax;
     g_cfg_toff = static_cast<uint8_t>(t);
   }
+  {
+    unsigned t = prefs.getUInt("tbl", kTmcTblDefault);
+    g_cfg_tbl = (t == 16 || t == 24 || t == 36 || t == 54) ? static_cast<uint8_t>(t) : kTmcTblDefault;
+  }
+  {
+    unsigned t = prefs.getUInt("hstrt", kTmcHstrtDefault);
+    g_cfg_hstrt = static_cast<uint8_t>(t > kTmcHstrtMax ? kTmcHstrtMax : t);
+  }
+  {
+    unsigned t = prefs.getUInt("hend", kTmcHendDefault);
+    g_cfg_hend = static_cast<uint8_t>(t > kTmcHendMax ? kTmcHendMax : t);
+  }
   g_cfg_idle_disable = prefs.getBool("idle_dis", kIdleDisableDriversDefault);
   g_cfg_deadband_deg = prefs.getFloat("deadband", kGotoDeadbandDegDefault);
   if (g_cfg_deadband_deg < kGotoDeadbandDegMin) g_cfg_deadband_deg = kGotoDeadbandDegMin;
@@ -206,6 +221,9 @@ static void persistCfgToPrefs() {
   prefs.putUInt("ihold", g_cfg_ihold_ma);
   prefs.putBool("spreadcyc", g_cfg_use_spreadcycle);
   prefs.putUInt("toff", g_cfg_toff);
+  prefs.putUInt("tbl", g_cfg_tbl);
+  prefs.putUInt("hstrt", g_cfg_hstrt);
+  prefs.putUInt("hend", g_cfg_hend);
   prefs.putBool("idle_dis", g_cfg_idle_disable);
   prefs.putFloat("deadband", g_cfg_deadband_deg);
   prefs.end();
@@ -260,6 +278,9 @@ static void pushMotionConfig() {
   cfg.ihold_ma = g_cfg_ihold_ma;
   cfg.use_spreadcycle = g_cfg_use_spreadcycle;
   cfg.toff = g_cfg_toff;
+  cfg.tbl = g_cfg_tbl;
+  cfg.hstrt = g_cfg_hstrt;
+  cfg.hend = g_cfg_hend;
   portEXIT_CRITICAL(&g_cfg_mux);
   steppers::applyConfig(cfg);
 }
@@ -1267,7 +1288,7 @@ static void fillStatusJson(char* buf, size_t cap) {
   bool home_boot, rezero_00, az_inv, el_inv, idle_disable;
   int sg_az, sg_el;
   uint16_t irun, ihold;
-  uint8_t toff;
+  uint8_t toff, tbl, hstrt, hend;
   bool use_spreadcycle;
   portENTER_CRITICAL(&g_cfg_mux);
   paz = g_cfg_park_az_deg;
@@ -1292,6 +1313,9 @@ static void fillStatusJson(char* buf, size_t cap) {
   ihold = g_cfg_ihold_ma;
   use_spreadcycle = g_cfg_use_spreadcycle;
   toff = g_cfg_toff;
+  tbl = g_cfg_tbl;
+  hstrt = g_cfg_hstrt;
+  hend = g_cfg_hend;
   deadband = g_cfg_deadband_deg;
   portEXIT_CRITICAL(&g_cfg_mux);
   const steppers::DriverCommunication az_comm = steppers::azCommunication();
@@ -1308,7 +1332,8 @@ static void fillStatusJson(char* buf, size_t cap) {
       "\"vmax_az\":%.2f,\"vmax_el\":%.2f,\"accel_az\":%.2f,\"accel_el\":%.2f,"
       "\"home_speed_az\":%.2f,\"home_speed_el\":%.2f,\"deadband_deg\":%.2f,"
       "\"az_dir_invert\":%s,\"el_dir_invert\":%s,\"sg_th_az\":%d,\"sg_th_el\":%d,"
-      "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"toff\":%u,\"az_steps\":%ld,\"el_steps\":%ld,"
+      "\"irun_ma\":%u,\"ihold_ma\":%u,\"use_spreadcycle\":%s,\"toff\":%u,\"tbl\":%u,\"hstrt\":%u,\"hend\":%u,"
+      "\"az_steps\":%ld,\"el_steps\":%ld,"
       "\"tmc_az_ok\":%s,\"tmc_az_status\":\"%s\",\"tmc_az_code\":%u,\"tmc_az_version\":%u,\"tmc_az_ifcnt\":%u,"
       "\"tmc_el_ok\":%s,\"tmc_el_status\":\"%s\",\"tmc_el_code\":%u,\"tmc_el_version\":%u,\"tmc_el_ifcnt\":%u}\n",
       static_cast<double>(steppers::userAzDeg()), static_cast<double>(steppers::userElDeg()),
@@ -1327,6 +1352,7 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(deadband),
       az_inv ? "true" : "false", el_inv ? "true" : "false", sg_az, sg_el, static_cast<unsigned>(irun),
       static_cast<unsigned>(ihold), use_spreadcycle ? "true" : "false", static_cast<unsigned>(toff),
+      static_cast<unsigned>(tbl), static_cast<unsigned>(hstrt), static_cast<unsigned>(hend),
       static_cast<long>(steppers::azSteps()),
       static_cast<long>(steppers::elSteps()), az_comm.ok ? "true" : "false",
       steppers::communicationText(az_comm.test_code), static_cast<unsigned>(az_comm.test_code),
@@ -1458,14 +1484,14 @@ static void httpHandleClient(WiFiClient& client) {
   }
 
   if (method == "GET" && path == "/api/status") {
-    char buf[1600];
+    char buf[1750];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
   }
 
   if (method == "GET" && path == "/api/config") {
-    char buf[1600];
+    char buf[1750];
     fillStatusJson(buf, sizeof(buf));
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
     return;
@@ -1505,7 +1531,7 @@ static void httpHandleClient(WiFiClient& client) {
     int sg_az = g_cfg_sg_th_az, sg_el = g_cfg_sg_th_el;
     uint16_t irun = g_cfg_irun_ma, ihold = g_cfg_ihold_ma;
     bool use_spreadcycle = g_cfg_use_spreadcycle;
-    uint8_t toff = g_cfg_toff;
+    uint8_t toff = g_cfg_toff, tbl = g_cfg_tbl, hstrt = g_cfg_hstrt, hend = g_cfg_hend;
     portEXIT_CRITICAL(&g_cfg_mux);
 
     bool set_user_az = false;
@@ -1626,6 +1652,37 @@ static void httpHandleClient(WiFiClient& client) {
       toff = static_cast<uint8_t>(v);
       any = true;
     }
+    if (jsonKeyPresent(body, "\"tbl\"")) {
+      float v = 0;
+      if (!parseJsonNumber(body, "\"tbl\"", v) ||
+          !(v == 16.f || v == 24.f || v == 36.f || v == 54.f)) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_tbl\"}\n");
+        return;
+      }
+      tbl = static_cast<uint8_t>(v);
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"hstrt\"")) {
+      float v = 0;
+      if (!parseJsonNumber(body, "\"hstrt\"", v) || v < kTmcHstrtMin || v > kTmcHstrtMax) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_hstrt\"}\n");
+        return;
+      }
+      hstrt = static_cast<uint8_t>(v);
+      any = true;
+    }
+    if (jsonKeyPresent(body, "\"hend\"")) {
+      float v = 0;
+      if (!parseJsonNumber(body, "\"hend\"", v) || v < kTmcHendMin || v > kTmcHendMax) {
+        httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                        "{\"ok\":false,\"error\":\"bad_hend\"}\n");
+        return;
+      }
+      hend = static_cast<uint8_t>(v);
+      any = true;
+    }
 
     if (!any) {
       httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
@@ -1665,6 +1722,9 @@ static void httpHandleClient(WiFiClient& client) {
     g_cfg_ihold_ma = ihold;
     g_cfg_use_spreadcycle = use_spreadcycle;
     g_cfg_toff = toff;
+    g_cfg_tbl = tbl;
+    g_cfg_hstrt = hstrt;
+    g_cfg_hend = hend;
     portEXIT_CRITICAL(&g_cfg_mux);
     pushMotionConfig();
     persistCfgToPrefs();
