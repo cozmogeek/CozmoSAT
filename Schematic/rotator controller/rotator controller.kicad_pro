@@ -473,7 +473,7 @@
       "similar_labels": "warning",
       "similar_power": "warning",
       "simulation_model_issue": "ignore",
-      "single_global_label": "ignore",
+      "single_global_label": "warning",
       "stacked_pin_name": "warning",
       "unannotated": "error",
       "unconnected_wire_endpoint": "warning",
@@ -648,7 +648,7 @@
         "uuid": "45414a62-b425-414f-aef8-bd35470f2144"
       }
     ],
-    "used_designators": "U1-4,#PWR1-28,C1-16,J1-11,R1-12,H1-4,SW1-2,F1,FL1-2",
+    "used_designators": "U1-4,#PWR1-28,C1-17,J1-11,#FLG1-2,R1-21,H1-4,SW1-2,F1,FL1-5,Q1,D1-2",
     "variants": []
   },
   "sheets": [

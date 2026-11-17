@@ -2,4 +2,6 @@
 	(version 7)
 	(lib (name "Library") (type "KiCad") (uri "${KIPRJMOD}/Library.pretty") (options "") (descr ""))
 	(lib (name "rotator controller") (type "KiCad") (uri "E:/code/PTS-3050DZ-Rotator/Schematic/rotator controller.pretty") (options "") (descr ""))
+	(lib (name "Inductor_THT_Wurth") (type "KiCad") (uri "E:/code/PTS-3050DZ-Rotator/Schematic/KiCad_WE-CMBNiZn (rev26b)/footprints/Inductor_THT_Wurth.pretty") (options "") (descr ""))
+	(lib (name "Cozmo") (type "KiCad") (uri "E:/code/KiCAD/Cozmo.pretty") (options "") (descr ""))
 )

@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "Heatsinks4.0") (type "") (uri "${KIPRJMOD}/Heatsinks.pretty-4.0.0") (options "") (descr ""))
+)
