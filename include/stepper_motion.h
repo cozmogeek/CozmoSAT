@@ -43,8 +43,14 @@ DriverCommunication azCommunication();
 DriverCommunication elCommunication();
 const char* communicationText(uint8_t testCode);
 
+// Desired coil enable (ENN). Honored unless hold-off is latched for RFI tests.
 void setDriversEnabled(bool enabled);
 bool driversEnabled();
+
+// RFI isolate: force ENN off while step/dir pulses still run. Cleared by enable
+// or e-stop. Does not stop motion by itself.
+void setDriversEnHoldOff(bool hold_off);
+bool driversEnHoldOff();
 
 void setAzSteps(int32_t steps);
 void setElSteps(int32_t steps);
@@ -74,6 +80,7 @@ void moveToUser(float azDeg, float elDeg, float el_deg_per_sec_cap = 0.0f);
 // Continuous jog: dir bits match Hamlib ROT_MOVE_* style.
 void startJog(int dirBits, float speedScale01to1);
 // Jog at explicit deg/s without changing the stored MotionConfig vmax.
+// Soft ±270 always applies (force-unwind uses testJogRelative with ignore flag).
 void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec);
 void stopJog();
 

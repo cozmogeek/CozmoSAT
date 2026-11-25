@@ -1,0 +1,9 @@
+(version 1)
+(rule "USB-C J12 pad clearance"
+    (condition "A.Reference == 'J12' && B.Reference == 'J12'")
+    (constraint clearance (min 0.15mm))
+)
+(rule "ESP32 U1 thermal via drill"
+    (condition "A.Reference == 'U1'")
+    (constraint hole_size (min 0.2mm))
+)
