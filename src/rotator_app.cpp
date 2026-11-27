@@ -443,6 +443,7 @@ static bool startAzWrapShift(int dirSign) {
 static void engageEstop() {
   g_estop = true;
   cmdStopNoReply();
+  steppers::setDriversEnHoldOff(false);  // e-stop must own ENN
   steppers::setDriversEnabled(false);
   events::add("WARN", "E-STOP engaged");
 }
@@ -1324,7 +1325,8 @@ static void fillStatusJson(char* buf, size_t cap) {
   snprintf(
       buf, cap,
       "{\"ok\":true,\"az\":%.3f,\"el\":%.3f,\"target_az\":%.3f,\"target_el\":%.3f,\"has_target\":%s,"
-      "\"stopped\":%s,\"estop\":%s,\"remote_lock\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"idle_disable_drivers\":%s,\"home_phase\":\"%s\","
+      "\"stopped\":%s,\"estop\":%s,\"remote_lock\":%s,\"homed\":%s,\"home_on_boot\":%s,\"rezero_on_00\":%s,\"idle_disable_drivers\":%s,"
+      "\"drivers_enabled\":%s,\"drivers_en_hold_off\":%s,\"home_phase\":\"%s\","
       "\"home_error\":\"%s\",\"running\":%s,\"stalled\":%s,\"az_stalled\":%s,\"el_stalled\":%s,"
       "\"reed\":%s,\"el_min\":%s,\"el_max\":%s,\"az_at_min\":%s,\"az_at_max\":%s,"
       "\"park_az_deg\":%.2f,\"park_el_deg\":%.2f,"
@@ -1340,7 +1342,9 @@ static void fillStatusJson(char* buf, size_t cap) {
       static_cast<double>(g_target_az), static_cast<double>(g_target_el), g_has_target ? "true" : "false",
       g_stopped ? "true" : "false", g_estop ? "true" : "false", g_remote_lock ? "true" : "false",
       home::isHomed() ? "true" : "false",
-      home_boot ? "true" : "false", rezero_00 ? "true" : "false", idle_disable ? "true" : "false", home::phaseName(), home::lastError(),
+      home_boot ? "true" : "false", rezero_00 ? "true" : "false", idle_disable ? "true" : "false",
+      steppers::driversEnabled() ? "true" : "false", steppers::driversEnHoldOff() ? "true" : "false",
+      home::phaseName(), home::lastError(),
       steppers::isRunning() ? "true" : "false", steppers::stalled() ? "true" : "false",
       steppers::azStalled() ? "true" : "false", steppers::elStalled() ? "true" : "false",
       limits::reedActive() ? "true" : "false", limits::elMinActive() ? "true" : "false",
@@ -1754,6 +1758,21 @@ static void httpHandleClient(WiFiClient& client) {
   if (method == "POST" && path == "/api/estop/off") {
     g_estop = false;
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true,\"estop\":false}\n");
+    return;
+  }
+  // RFI isolate: ENN only. Step/dir keep running so ESP32 pulse noise can be compared
+  // with coils powered vs dead.
+  if (method == "POST" && path == "/api/drivers/off") {
+    steppers::setDriversEnHoldOff(true);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"drivers_enabled\":false,\"drivers_en_hold_off\":true}\n");
+    return;
+  }
+  if (method == "POST" && path == "/api/drivers/on") {
+    steppers::setDriversEnHoldOff(false);
+    if (!g_estop) steppers::setDriversEnabled(true);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8",
+                    "{\"ok\":true,\"drivers_enabled\":true,\"drivers_en_hold_off\":false}\n");
     return;
   }
   if (method == "POST" && path == "/api/remote/lock") {

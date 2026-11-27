@@ -273,6 +273,19 @@ static const char kIndexHtml[] = R"HTML(
           <button id="testElPlus" class="btn">Test El +</button>
         </div>
       </div>
+      <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
+        <h2>RFI isolate (ENN)</h2>
+        <div class="muted">
+          Force the shared enable pin off while goto/jog/home still emit step/dir pulses.
+          Dish will not move with coils off — use to see if RFI is ESP32 edges vs driver/coil current.
+          E-stop clears the hold. Leave “Disable drivers when idle” unchecked during the test.
+        </div>
+        <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button id="driversOffBtn" class="btn danger" type="button">Disable drivers (EN off)</button>
+          <button id="driversOnBtn" class="btn" type="button">Enable drivers (EN on)</button>
+          <span class="pill"><span class="muted">EN</span>&nbsp;<strong id="driversEnState">?</strong></span>
+        </div>
+      </div>
       <div style="margin-top:12px">
         <div class="muted" style="margin-bottom:6px">
           Coax wrap: motor unwind turns ±360° and ignores the ±270 travel limit (az follows the motor).
@@ -479,6 +492,15 @@ async function pollStatus() {
     $("estopState").textContent = s.estop ? "ENGAGED" : "OFF";
     $("remoteLockState").textContent = s.remote_lock ? "LOCKED" : "OPEN";
     $("remoteLockState").style.color = s.remote_lock ? "var(--danger)" : "";
+    if ($("driversEnState")) {
+      if (s.drivers_en_hold_off) {
+        $("driversEnState").textContent = "HOLD OFF (pulses OK)";
+        $("driversEnState").style.color = "var(--danger)";
+      } else {
+        $("driversEnState").textContent = s.drivers_enabled ? "ON" : "OFF";
+        $("driversEnState").style.color = s.drivers_enabled ? "var(--ok)" : "";
+      }
+    }
     setMotionDisabled(!!s.estop);
     $("limReed").className = "lim" + (s.reed ? " on" : "");
     $("limElMin").className = "lim" + (s.el_min ? " on" : "");
@@ -587,6 +609,8 @@ $("leftBtn").onclick = () => step("az", -1);
 $("rightBtn").onclick = () => step("az", 1);
 $("estopBtn").onclick = () => post("/api/estop/on");
 $("estopRelease").onclick = () => post("/api/estop/off");
+if ($("driversOffBtn")) $("driversOffBtn").onclick = () => post("/api/drivers/off");
+if ($("driversOnBtn")) $("driversOnBtn").onclick = () => post("/api/drivers/on");
 $("remoteLockBtn").onclick = () => post("/api/remote/lock");
 $("remoteUnlockBtn").onclick = () => {
   if (confirm("Allow Hamlib/rotctl clients to move the rotator again?")) {

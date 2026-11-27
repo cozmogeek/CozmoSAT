@@ -113,6 +113,8 @@ Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.0
 
 **Disable drivers when idle** (default **off**, NVS `idle_dis`, JSON `idle_disable_drivers`): when checked, ~400 ms after motion stops ENN is dropped so coils are off (same standstill RFI cut as e-stop, **no hold torque**). Next goto/jog/home re-enables. Leave off if elevation can sag under the antenna load.
 
+**RFI isolate** (`POST /api/drivers/off` / `/api/drivers/on`): force the shared ENN pin off while step/dir pulses still run (goto/jog/home). Status fields `drivers_enabled` and `drivers_en_hold_off`. E-stop clears the hold. Use to compare ESP32 edge noise vs driver/coil RFI.
+
 TMC2209 chopper mode is UART-set (`GCONF.en_spreadCycle`): **spreadCycle** (default, more torque, more chopping RFI) or **stealthChop** (smoother PWM, usually less VHF/UHF hash into a nearby antenna). `POST /api/config` accepts `use_spreadcycle` (bool). If a module’s SPREAD pin is tied high, UART cannot force stealthChop. **TOFF** (1–15, default 4): off time `NCLK = 12+32×TOFF`; 0 disables the driver. **TBL** (16/24/36/54 clocks, default 24): comparator blank time. **HSTRT** (0–7, default 5) and **HEND** (0–15 = −3…+12, default 0): spreadCycle hysteresis. All take effect on Save.
 
 `POST /api/config` accepts `user_az_deg` (−1440…1440) to override the current software azimuth without moving (writes `az_pos`). The web UI exposes this via **Set az**, not the normal config Save.
