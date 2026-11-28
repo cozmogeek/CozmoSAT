@@ -17009,7 +17009,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "10uF"
+		(property "Value" "100nF"
 			(at 133.35 164.2109 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -17177,7 +17177,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "100nF"
+		(property "Value" "10uF"
 			(at 146.05 164.2109 0)
 			(show_name no)
 			(do_not_autoplace no)

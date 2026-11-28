@@ -1,0 +1,21 @@
+﻿Reference,Part,Qty per board,Qty for 5 boards,Notes
+"C6,C9",100uF 25V radial electrolytic,2,10,"8 mm diameter, 3.5 mm lead pitch; check height, ripple and temperature rating"
+C17,470uF 35V radial electrolytic,1,5,"12.5 mm diameter, 5 mm lead pitch; check height and ripple rating"
+F1,5x20 mm fuse holder,1,5,Footprint Schurter 0031.8201; verify exact mechanical fit
+"FL1,FL2,FL3,FL4",Wurth 744841414 common-mode choke,4,20,Exact specified part
+"J1,J2,J5,J7","1x8 female socket, 2.54 mm",4,20,Vertical; match TMC2209 module pin and height
+"J3,J6","1x2 female socket, 2.54 mm",2,10,Vertical; match module DIAG/INDEX pins
+"J4,J8",JST B4B-PH-K 4-pin vertical,2,10,2.0 mm pitch; verify motor current and contact rating
+"J9,J11","Phoenix MKDS 1,5/2-5,08 or footprint-compatible terminal",2,10,"2-position, 5.08 mm pitch; check current and pin dimensions"
+J10,JST B4B-XH-A 4-pin vertical,1,5,2.50 mm pitch
+J13,"1x8 male header, 2.54 mm",1,5,Vertical; optional expansion
+"J14,J15","1x2 male header, 2.54 mm",2,10,Vertical; optional expansion
+Q1,IRF4905,1,5,TO-220; horizontal mounting; electrically isolate tab if touching enclosure
+"SW1,SW2",6 mm tactile pushbutton,2,10,4.3 mm height; verify pin spacing
+U2,L7805A,1,5,TO-220; check exact orderable suffix
+U3,LD1117V33,1,5,TO-220; check pinout and tab isolation
+Off-BOM,BIGTREETECH TMC2209 v1.3 module,2,10,Verify exact module version and pinout; include driver heatsinks
+Off-BOM,5x20 mm fuse,1,5,"Rating and time characteristic TBD; verify supply, inrush and wiring"
+Off-BOM,TO-220 regulator heatsink,2,10,Match custom footprint and mechanical clearance; insulate live tabs as required
+Off-BOM,u.FL to SMA bulkhead pigtail,1,5,Match ESP32 module and enclosure; verify antenna connector
+Off-BOM,2.4 GHz Wi-Fi antenna,1,5,Match SMA connector and installation

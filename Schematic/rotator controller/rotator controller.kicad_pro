@@ -118,15 +118,15 @@
           ""
         ],
         [
-          "unconnected_items|100000000|100000000|F.Cu|4|eb632bc7-9cec-42a7-8191-2d653afe37be|d51b3f16-f25f-45bb-9e85-0a28d42543ac",
+          "unconnected_items|100000000|100000000|F.Cu|4|a95f6af7-13dc-4e89-83ef-ac1f2b976b05|41e3d9a4-f74e-41aa-9dda-a41c1b2b7f63",
           ""
         ],
         [
-          "unconnected_items|100180000|163820000|F.Cu|4|3a4b3f93-8727-4936-a7cb-d00c8240a1f6|eb632bc7-9cec-42a7-8191-2d653afe37be",
+          "unconnected_items|100180000|163820000|F.Cu|4|3a4b3f93-8727-4936-a7cb-d00c8240a1f6|a95f6af7-13dc-4e89-83ef-ac1f2b976b05",
           ""
         ],
         [
-          "unconnected_items|115550000|163820000|F.Cu|4|4e2ac2df-1691-42e9-9b16-33894ac9613f|1c0dca27-6e79-47b5-a1bb-82e3440f951e",
+          "unconnected_items|115550000|163820000|F.Cu|4|4e2ac2df-1691-42e9-9b16-33894ac9613f|cadaf153-02fe-474c-ae87-11f565405418",
           ""
         ]
       ],
@@ -595,7 +595,7 @@
     "last_paths": {
       "idf": "",
       "netlist": "",
-      "plot": "",
+      "plot": "gerbers/",
       "specctra_dsn": "",
       "vrml": ""
     },

@@ -1,0 +1,5 @@
+Component	Correction
+J12	Horizontal and vertical position offset
+U4	90° rotation
+U1	Vertical position offset
+
