@@ -22,7 +22,9 @@ TMC2209Stepper g_tmc_az(&TmcSerial, kTmcRsenseOhm, kTmcAzAddress);
 TMC2209Stepper g_tmc_el(&TmcSerial, kTmcRsenseOhm, kTmcElAddress);
 
 MotionConfig g_cfg;
-bool g_drivers_enabled = false;
+bool g_en_desired = false;       // auto/idle/estop/motion requests
+bool g_en_hold_off = false;      // RFI test: keep ENN off regardless of desired
+bool g_drivers_enabled = false;  // actual EN pin state (coils on)
 bool g_az_stalled = false;
 bool g_el_stalled = false;
 bool g_stall_latched = false;
@@ -65,7 +67,8 @@ static int32_t degPerSec2ToAccel(float deg_s2, float steps_per_deg) {
   return static_cast<int32_t>(a);
 }
 
-static void writeEnablePin(bool enabled) {
+static void applyEnablePin() {
+  const bool enabled = g_en_hold_off ? false : g_en_desired;
   const bool level = kStepperEnActiveLow ? !enabled : enabled;
   digitalWrite(kStepperEnPin, level ? HIGH : LOW);
   g_drivers_enabled = enabled;
@@ -90,19 +93,16 @@ static uint8_t clampHend(uint8_t t) {
   return t > kTmcHendMax ? kTmcHendMax : t;
 }
 
-static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16_t ihold) {
-  const uint8_t toff = clampToff(g_cfg.toff);
-  const uint8_t tbl = clampTbl(g_cfg.tbl);
-  const uint8_t hstrt = clampHstrt(g_cfg.hstrt);
-  const uint8_t hend = clampHend(g_cfg.hend);
+static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16_t ihold, bool spread,
+                          uint8_t toff, uint8_t tbl, uint8_t hstrt, uint8_t hend) {
   drv.begin();
-  drv.toff(toff);
-  drv.blank_time(tbl);
-  drv.hstrt(hstrt);
-  drv.hend(hend);
+  drv.toff(clampToff(toff));
+  drv.blank_time(clampTbl(tbl));
+  drv.hstrt(clampHstrt(hstrt));
+  drv.hend(clampHend(hend));
   drv.rms_current(irun, static_cast<float>(ihold) / static_cast<float>(irun > 0 ? irun : 1));
   drv.microsteps(kTmcMicrosteps);
-  drv.en_spreadCycle(g_cfg.use_spreadcycle);
+  drv.en_spreadCycle(spread);
   drv.pwm_autoscale(true);
   if (sg_th > 0) {
     drv.TCOOLTHRS(0xFFFFF);
@@ -124,7 +124,8 @@ static void applySpeedAccel() {
   }
 }
 
-static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, uint8_t addr) {
+static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, uint8_t addr,
+                                         uint8_t toff) {
   DriverCommunication result;
   // Prefer IOIN.version — TMCStepper::test_connection() maps UART silence to
   // "no_power", which is misleading when STEP/DIR still works.
@@ -134,7 +135,7 @@ static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, 
   if (result.version == 0x21) {
     // Confirm the interface counter moves after a register write.
     const uint8_t before = result.ifcnt;
-    drv.toff(clampToff(g_cfg.toff));
+    drv.toff(clampToff(toff));
     delay(2);
     result.ifcnt = drv.IFCNT();
     result.version = drv.version();
@@ -165,7 +166,9 @@ static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, 
 
 bool begin() {
   pinMode(kStepperEnPin, OUTPUT);
-  writeEnablePin(false);
+  g_en_hold_off = false;
+  g_en_desired = false;
+  applyEnablePin();
 
   pinMode(kAzDiagPin, INPUT);
   pinMode(kElDiagPin, INPUT);
@@ -184,20 +187,30 @@ bool begin() {
   g_cfg.el_dir_invert = kElDirInvertDefault;
   g_cfg.sg_th_az = kStallGuardThAzDefault;
   g_cfg.sg_th_el = kStallGuardThElDefault;
-  g_cfg.irun_ma = kTmcRunCurrentMaDefault;
-  g_cfg.ihold_ma = kTmcHoldCurrentMaDefault;
-  g_cfg.use_spreadcycle = kTmcUseSpreadCycleDefault;
-  g_cfg.toff = kTmcToffDefault;
-  g_cfg.tbl = kTmcTblDefault;
-  g_cfg.hstrt = kTmcHstrtDefault;
-  g_cfg.hend = kTmcHendDefault;
+  g_cfg.irun_ma_az = kTmcRunCurrentMaDefault;
+  g_cfg.irun_ma_el = kTmcRunCurrentMaDefault;
+  g_cfg.ihold_ma_az = kTmcHoldCurrentMaDefault;
+  g_cfg.ihold_ma_el = kTmcHoldCurrentMaDefault;
+  g_cfg.use_spreadcycle_az = kTmcUseSpreadCycleDefault;
+  g_cfg.use_spreadcycle_el = kTmcUseSpreadCycleDefault;
+  g_cfg.toff_az = kTmcToffDefault;
+  g_cfg.toff_el = kTmcToffDefault;
+  g_cfg.tbl_az = kTmcTblDefault;
+  g_cfg.tbl_el = kTmcTblDefault;
+  g_cfg.hstrt_az = kTmcHstrtDefault;
+  g_cfg.hstrt_el = kTmcHstrtDefault;
+  g_cfg.hend_az = kTmcHendDefault;
+  g_cfg.hend_el = kTmcHendDefault;
 
   // Enable drivers before UART test — some modules won't answer with ENN high.
-  writeEnablePin(true);
+  g_en_desired = true;
+  applyEnablePin();
   delay(20);
 
-  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
-  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
+  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
+                 g_cfg.use_spreadcycle_az, g_cfg.toff_az, g_cfg.tbl_az, g_cfg.hstrt_az, g_cfg.hend_az);
+  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
+                 g_cfg.use_spreadcycle_el, g_cfg.toff_el, g_cfg.tbl_el, g_cfg.hstrt_el, g_cfg.hend_el);
   testDriverCommunication();
 
   g_engine.init();
@@ -214,10 +227,11 @@ bool begin() {
   g_el->setAutoEnable(false);
   applySpeedAccel();
 
-  logbuf::printf("steppers: ready µstep=%u az_spd=%.2f el_spd=%.2f chopper=%s\n",
+  logbuf::printf("steppers: ready µstep=%u az_spd=%.2f el_spd=%.2f az=%s el=%s\n",
                  static_cast<unsigned>(kTmcMicrosteps), static_cast<double>(g_cfg.az_steps_per_deg),
                  static_cast<double>(g_cfg.el_steps_per_deg),
-                 g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop");
+                 g_cfg.use_spreadcycle_az ? "spreadCycle" : "stealthChop",
+                 g_cfg.use_spreadcycle_el ? "spreadCycle" : "stealthChop");
   return true;
 }
 
@@ -227,14 +241,21 @@ void applyConfig(const MotionConfig& cfg) {
   if (g_cfg.el_steps_per_deg < 0.1f) g_cfg.el_steps_per_deg = 0.1f;
   if (g_az) g_az->setDirectionPin(kAzDirPin, g_cfg.az_dir_invert);
   if (g_el) g_el->setDirectionPin(kElDirPin, g_cfg.el_dir_invert);
-  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma, g_cfg.ihold_ma);
-  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma, g_cfg.ihold_ma);
+  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
+                 g_cfg.use_spreadcycle_az, g_cfg.toff_az, g_cfg.tbl_az, g_cfg.hstrt_az, g_cfg.hend_az);
+  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
+                 g_cfg.use_spreadcycle_el, g_cfg.toff_el, g_cfg.tbl_el, g_cfg.hstrt_el, g_cfg.hend_el);
   applySpeedAccel();
-  logbuf::printf("steppers: chopper=%s toff=%u tbl=%u hstrt=%u hend=%u irun=%umA ihold=%umA\n",
-                 g_cfg.use_spreadcycle ? "spreadCycle" : "stealthChop",
-                 static_cast<unsigned>(g_cfg.toff), static_cast<unsigned>(g_cfg.tbl),
-                 static_cast<unsigned>(g_cfg.hstrt), static_cast<unsigned>(g_cfg.hend),
-                 static_cast<unsigned>(g_cfg.irun_ma), static_cast<unsigned>(g_cfg.ihold_ma));
+  logbuf::printf("steppers: az %s toff=%u tbl=%u hstrt=%u hend=%u irun=%umA ihold=%umA\n",
+                 g_cfg.use_spreadcycle_az ? "spreadCycle" : "stealthChop",
+                 static_cast<unsigned>(g_cfg.toff_az), static_cast<unsigned>(g_cfg.tbl_az),
+                 static_cast<unsigned>(g_cfg.hstrt_az), static_cast<unsigned>(g_cfg.hend_az),
+                 static_cast<unsigned>(g_cfg.irun_ma_az), static_cast<unsigned>(g_cfg.ihold_ma_az));
+  logbuf::printf("steppers: el %s toff=%u tbl=%u hstrt=%u hend=%u irun=%umA ihold=%umA\n",
+                 g_cfg.use_spreadcycle_el ? "spreadCycle" : "stealthChop",
+                 static_cast<unsigned>(g_cfg.toff_el), static_cast<unsigned>(g_cfg.tbl_el),
+                 static_cast<unsigned>(g_cfg.hstrt_el), static_cast<unsigned>(g_cfg.hend_el),
+                 static_cast<unsigned>(g_cfg.irun_ma_el), static_cast<unsigned>(g_cfg.ihold_ma_el));
 }
 
 const MotionConfig& config() { return g_cfg; }
@@ -254,8 +275,8 @@ const char* communicationText(uint8_t testCode) {
 
 void testDriverCommunication() {
   // Register-only; does not step. STEP/DIR motion can work even when this fails.
-  g_az_comm = testOneDriver(g_tmc_az, "az", kTmcAzAddress);
-  g_el_comm = testOneDriver(g_tmc_el, "el", kTmcElAddress);
+  g_az_comm = testOneDriver(g_tmc_az, "az", kTmcAzAddress, g_cfg.toff_az);
+  g_el_comm = testOneDriver(g_tmc_el, "el", kTmcElAddress, g_cfg.toff_el);
   logbuf::printf("tmc uart: az=%s version=0x%02X ifcnt=%u addr=%u\n",
                  communicationText(g_az_comm.test_code), static_cast<unsigned>(g_az_comm.version),
                  static_cast<unsigned>(g_az_comm.ifcnt), static_cast<unsigned>(kTmcAzAddress));
@@ -275,11 +296,21 @@ DriverCommunication elCommunication() { return g_el_comm; }
 void setDriversEnabled(bool enabled) {
   if (!enabled) forceStop();
   const bool was = g_drivers_enabled;
-  writeEnablePin(enabled);
-  if (enabled && !was) delay(2);
+  g_en_desired = enabled;
+  applyEnablePin();
+  if (g_drivers_enabled && !was) delay(2);
 }
 
 bool driversEnabled() { return g_drivers_enabled; }
+
+void setDriversEnHoldOff(bool hold_off) {
+  g_en_hold_off = hold_off;
+  applyEnablePin();
+  logbuf::printf("driver EN %s (coils %s; step/dir still run)\n", hold_off ? "HOLD OFF" : "auto",
+                 g_drivers_enabled ? "on" : "off");
+}
+
+bool driversEnHoldOff() { return g_en_hold_off; }
 
 void setAzSteps(int32_t steps) {
   if (g_az) g_az->setCurrentPosition(steps);
@@ -319,7 +350,8 @@ bool azRunning() { return g_az && g_az->isRunning(); }
 bool elRunning() { return g_el && g_el->isRunning(); }
 
 void moveToUser(float azDeg, float elDeg, float el_deg_per_sec_cap) {
-  if (!g_drivers_enabled || !g_az || !g_el) return;
+  // Step/dir still run when EN is held off (RFI isolate). E-stop stops motion elsewhere.
+  if (!g_az || !g_el) return;
   applySpeedAccel();
   if (el_deg_per_sec_cap > 0.05f) {
     g_el->setSpeedInHz(degPerSecToHz(el_deg_per_sec_cap, g_cfg.el_steps_per_deg));
@@ -342,7 +374,15 @@ void startJog(int dirBits, float speedScale01to1) {
 }
 
 void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
-  if (!g_drivers_enabled || !g_az || !g_el) return;
+  if (!g_az || !g_el) {
+    static uint32_t s_last_log_ms = 0;
+    const uint32_t now = millis();
+    if (now - s_last_log_ms > 1000) {
+      s_last_log_ms = now;
+      logbuf::printf("jog refused: az=%d el=%d\n", g_az ? 1 : 0, g_el ? 1 : 0);
+    }
+    return;
+  }
   if (azDegPerSec < 0.05f) azDegPerSec = 0.05f;
   if (elDegPerSec < 0.05f) elDegPerSec = 0.05f;
 
@@ -350,6 +390,7 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
   bool right = (dirBits & (1 << 4)) || (dirBits & (1 << 6)) || (dirBits & (1 << 8));
   const bool up = (dirBits & (1 << 1)) || (dirBits & (1 << 5)) || (dirBits & (1 << 6));
   const bool down = (dirBits & (1 << 2)) || (dirBits & (1 << 7)) || (dirBits & (1 << 8));
+  const bool want_az = left || right;
 
   g_az->setSpeedInHz(degPerSecToHz(azDegPerSec, g_cfg.az_steps_per_deg));
   g_el->setSpeedInHz(degPerSecToHz(elDegPerSec, g_cfg.el_steps_per_deg));
@@ -364,6 +405,14 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
   } else if (right && !left) {
     g_az->runForward();
   } else {
+    if (want_az) {
+      static uint32_t s_last_lim_ms = 0;
+      const uint32_t now = millis();
+      if (now - s_last_lim_ms > 1000) {
+        s_last_lim_ms = now;
+        logbuf::printf("az jog blocked at soft ±270 (az=%.2f)\n", static_cast<double>(userAzDeg()));
+      }
+    }
     g_az->stopMove();
   }
 
@@ -379,7 +428,7 @@ void startJogAtDegPerSec(int dirBits, float azDegPerSec, float elDegPerSec) {
 void stopJog() { stop(); }
 
 void testJogRelative(bool axisAz, int dirSign, float deg, bool ignoreAzTravelLimit) {
-  if (!g_drivers_enabled || !g_az || !g_el) return;
+  if (!g_az || !g_el) return;
   if (deg < 0.1f) deg = 0.1f;
   applySpeedAccel();
   float signedDeg = (dirSign >= 0) ? deg : -deg;

@@ -64,11 +64,27 @@ static const char kIndexHtml[] = R"HTML(
     .sky-tgt { stroke:var(--ok); stroke-width:1.5; stroke-dasharray:4 3; }
     .sky-tgt-dot { fill:var(--ok); }
     .muted { color:var(--muted); font-size:0.85rem; }
-    input[type=number], input[type=text], input[type=password], input[type=file] {
+    input[type=number], input[type=text], input[type=password], input[type=file], select {
       width:100%; background:#0c1424; color:var(--text); border:1px solid var(--line);
       border-radius:8px; padding:8px; margin-top:4px;
     }
+    select { color-scheme: dark; }
     .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .cfgAxes { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .axisCol { border:1px solid var(--line); border-radius:12px; padding:10px; background:#0c1424; }
+    .axisCol h2 { margin:0 0 8px; color:var(--text); }
+    .axisFields { display:grid; grid-template-columns:1fr 1fr; gap:8px 10px; }
+    #cfgPanel .axisFields input[type=number],
+    #cfgPanel .axisFields select,
+    #cfgPanel .cfgShared input[type=number] {
+      width:7rem; max-width:100%; padding:4px 6px; margin-top:3px;
+    }
+    .span2 { grid-column:1 / -1; }
+    .cfgShared { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:8px 10px; margin-top:12px; }
+    @media (max-width:900px) {
+      .cfgAxes { grid-template-columns:1fr; }
+      .cfgShared { grid-template-columns:1fr 1fr; }
+    }
     .controls { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; max-width:240px; margin:0 auto; }
     .spacer { visibility:hidden; }
     .steps { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
@@ -176,74 +192,93 @@ static const char kIndexHtml[] = R"HTML(
         <div class="pill">EL driver: <strong id="tmcElState">not tested</strong></div>
         <button id="testDriversBtn" class="btn">Test driver communication</button>
       </div>
-      <div class="grid2">
-        <div><div class="muted">Max speed az (deg/s)</div><input id="cfgVmaxAz" type="number" step="0.1" /></div>
-        <div><div class="muted">Max speed el (deg/s)</div><input id="cfgVmaxEl" type="number" step="0.1" /></div>
-        <div><div class="muted">Accel az (deg/s²)</div><input id="cfgAccelAz" type="number" step="0.1" /></div>
-        <div><div class="muted">Accel el (deg/s²)</div><input id="cfgAccelEl" type="number" step="0.1" /></div>
-        <div><div class="muted">Home speed az (deg/s)</div><input id="cfgHomeAz" type="number" step="0.1" /></div>
-        <div><div class="muted">Home speed el (deg/s)</div><input id="cfgHomeEl" type="number" step="0.1" /></div>
-        <div><div class="muted">Az north offset (deg right of reed)</div><input id="cfgNorth" type="number" step="0.1" /></div>
-        <div>
-          <div class="muted">Current azimuth (deg, no move — wrap recovery)</div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <input id="cfgUserAz" type="number" step="0.1" min="-1440" max="1440" style="flex:1" />
-            <button id="cfgSetAzBtn" class="btn" type="button">Set az</button>
+      <div class="cfgAxes">
+        <div class="axisCol">
+          <h2>Azimuth</h2>
+          <div class="axisFields">
+            <div><div class="muted">Max speed</div><input id="cfgVmaxAz" type="number" step="0.1" /></div>
+            <div><div class="muted">Accel</div><input id="cfgAccelAz" type="number" step="0.1" /></div>
+            <div><div class="muted">Home speed</div><input id="cfgHomeAz" type="number" step="0.1" /></div>
+            <div><div class="muted">Steps/deg</div><input id="cfgAzSpd" type="number" step="0.001" /></div>
+            <div><div class="muted">StallGuard</div><input id="cfgSgAz" type="number" step="1" min="0" max="255" /></div>
+            <div><div class="muted">Run mA</div><input id="cfgIrunAz" type="number" step="10" /></div>
+            <div><div class="muted">Hold mA</div><input id="cfgIholdAz" type="number" step="10" /></div>
+            <div><div class="muted">TOFF</div><input id="cfgToffAz" type="number" step="1" min="1" max="15" /></div>
+            <div><div class="muted">HSTRT</div><input id="cfgHstrtAz" type="number" step="1" min="0" max="7" /></div>
+            <div><div class="muted">HEND</div><input id="cfgHendAz" type="number" step="1" min="0" max="15" /></div>
+            <div>
+              <div class="muted">TBL</div>
+              <select id="cfgTblAz">
+                <option value="16">16</option>
+                <option value="24" selected>24</option>
+                <option value="36">36</option>
+                <option value="54">54</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:end"><label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert dir</label></div>
+            <div class="span2">
+              <div class="muted">Chopper</div>
+              <div class="steps" style="margin-top:4px">
+                <label class="pill"><input type="radio" name="cfgChopAz" value="spreadcycle" checked />spreadCycle</label>
+                <label class="pill"><input type="radio" name="cfgChopAz" value="stealthchop" />stealthChop</label>
+              </div>
+            </div>
           </div>
         </div>
-        <div><div class="muted">Park elevation (after az reed + el min home)</div>
+        <div class="axisCol">
+          <h2>Elevation</h2>
+          <div class="axisFields">
+            <div><div class="muted">Max speed</div><input id="cfgVmaxEl" type="number" step="0.1" /></div>
+            <div><div class="muted">Accel</div><input id="cfgAccelEl" type="number" step="0.1" /></div>
+            <div><div class="muted">Home speed</div><input id="cfgHomeEl" type="number" step="0.1" /></div>
+            <div><div class="muted">Steps/deg</div><input id="cfgElSpd" type="number" step="0.001" /></div>
+            <div><div class="muted">StallGuard</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
+            <div><div class="muted">Run mA</div><input id="cfgIrunEl" type="number" step="10" /></div>
+            <div><div class="muted">Hold mA</div><input id="cfgIholdEl" type="number" step="10" /></div>
+            <div><div class="muted">TOFF</div><input id="cfgToffEl" type="number" step="1" min="1" max="15" /></div>
+            <div><div class="muted">HSTRT</div><input id="cfgHstrtEl" type="number" step="1" min="0" max="7" /></div>
+            <div><div class="muted">HEND</div><input id="cfgHendEl" type="number" step="1" min="0" max="15" /></div>
+            <div>
+              <div class="muted">TBL</div>
+              <select id="cfgTblEl">
+                <option value="16">16</option>
+                <option value="24" selected>24</option>
+                <option value="36">36</option>
+                <option value="54">54</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:end"><label class="pill"><input id="cfgElInv" type="checkbox" /> Invert dir</label></div>
+            <div class="span2">
+              <div class="muted">Chopper</div>
+              <div class="steps" style="margin-top:4px">
+                <label class="pill"><input type="radio" name="cfgChopEl" value="spreadcycle" checked />spreadCycle</label>
+                <label class="pill"><input type="radio" name="cfgChopEl" value="stealthchop" />stealthChop</label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="muted" style="margin-top:8px">UART per stepper on Save. stealthChop often skips under load (especially elevation). TOFF 1–15 (0 disables). TBL blank clocks; HSTRT 0–7; HEND 0–15 (−3…+12).</div>
+      <div class="cfgShared">
+        <div><div class="muted">North offset</div><input id="cfgNorth" type="number" step="0.1" /></div>
+        <div><div class="muted">Park elevation</div>
           <input id="cfgParkAz" type="hidden" />
           <input id="cfgParkEl" type="number" step="0.1" />
         </div>
-        <div><div class="muted">Az steps/deg</div><input id="cfgAzSpd" type="number" step="0.001" /></div>
-        <div><div class="muted">El steps/deg</div><input id="cfgElSpd" type="number" step="0.001" /></div>
-        <div><div class="muted">StallGuard az (0=off; ignored while homing)</div><input id="cfgSgAz" type="number" step="1" min="0" max="255" /></div>
-        <div><div class="muted">StallGuard el (0=off; ignored while homing)</div><input id="cfgSgEl" type="number" step="1" min="0" max="255" /></div>
-        <div><div class="muted">Run current (mA)</div><input id="cfgIrun" type="number" step="10" /></div>
-        <div><div class="muted">Hold current (mA)</div><input id="cfgIhold" type="number" step="10" /></div>
+        <div><div class="muted">Goto deadband</div><input id="cfgDeadband" type="number" step="0.05" min="0.05" max="10" /></div>
         <div>
-          <div class="muted">Goto deadband (deg)</div>
-          <input id="cfgDeadband" type="number" step="0.05" min="0.05" max="10" />
-        </div>
-        <div class="muted" style="align-self:end">Idle gotos closer than this on both axes are ignored (stops tracking twitch / RFI). Default 0.5°. In-motion updates still retarget.</div>
-        <div style="grid-column:1/-1">
-          <div class="muted">Chopper mode (UART — no wiring change)</div>
-          <div class="steps" style="margin-top:6px">
-            <label class="pill"><input type="radio" name="cfgChopper" value="spreadcycle" checked />spreadCycle (more torque, more RFI)</label>
-            <label class="pill"><input type="radio" name="cfgChopper" value="stealthchop" />stealthChop (lower RFI)</label>
+          <div class="muted">Current az (no move)</div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input id="cfgUserAz" type="number" step="0.1" min="-1440" max="1440" />
+            <button id="cfgSetAzBtn" class="btn" type="button">Set</button>
           </div>
-          <div class="muted" style="margin-top:4px">spreadCycle’s current chopping often hashes into VHF/UHF. stealthChop uses smoother PWM and is the first UART try for antenna RFI; switch back if an axis skips under load. Takes effect on Save.</div>
-          <div style="margin-top:10px;max-width:12rem">
-            <div class="muted">TOFF (1–15)</div>
-            <input id="cfgToff" type="number" step="1" min="1" max="15" />
-          </div>
-          <div class="muted" style="margin-top:4px">spreadCycle slow-decay off time. Higher = lower chop rate (often less VHF hash, more current ripple). Default 4 (~12 µs at 12 MHz). 0 is not allowed — it disables the driver.</div>
-          <div class="muted" style="margin-top:10px">TBL blank time (clocks)</div>
-          <div class="steps" style="margin-top:6px">
-            <label class="pill"><input type="radio" name="cfgTbl" value="16" />16</label>
-            <label class="pill"><input type="radio" name="cfgTbl" value="24" checked />24</label>
-            <label class="pill"><input type="radio" name="cfgTbl" value="36" />36</label>
-            <label class="pill"><input type="radio" name="cfgTbl" value="54" />54</label>
-          </div>
-          <div class="grid2" style="margin-top:10px">
-            <div>
-              <div class="muted">HSTRT (0–7)</div>
-              <input id="cfgHstrt" type="number" step="1" min="0" max="7" />
-            </div>
-            <div>
-              <div class="muted">HEND (0–15)</div>
-              <input id="cfgHend" type="number" step="1" min="0" max="15" />
-            </div>
-          </div>
-          <div class="muted" style="margin-top:4px">spreadCycle comparator. TBL is blanking after each switch (default 24). HSTRT adds 1…8 to hysteresis; HEND is −3…+12 (register 0–15, default 5 / 0). Takes effect on Save.</div>
         </div>
       </div>
+      <div class="muted" style="margin-top:6px">Deadband: idle gotos closer than this on both axes are ignored (stops tracking twitch / RFI). Default 0.5°. In-motion updates still retarget.</div>
       <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:12px;align-items:center">
         <label class="pill"><input id="cfgHomeBoot" type="checkbox" /> Home on startup</label>
         <label class="pill" title="Hamlib P 0 0 and web Go To 0,0 home az reed then el min. Cancelled if any other goto/jog arrives."><input id="cfgRezero00" type="checkbox" /> Re-zero on Goto 0°,0° (Hamlib + web)</label>
         <label class="pill" title="~0.4s after motion stops, drops ENN (no hold current). Cuts standstill RFI like e-stop. Leave unchecked if the antennas can back-drive elevation."><input id="cfgIdleDis" type="checkbox" /> Disable drivers when idle (no hold)</label>
-        <label class="pill"><input id="cfgAzInv" type="checkbox" /> Invert az direction</label>
-        <label class="pill"><input id="cfgElInv" type="checkbox" /> Invert el direction</label>
       </div>
       <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:8px">
         <button id="cfgLoadBtn" class="btn">Load</button>
@@ -452,16 +487,23 @@ function fillCfg(s) {
   if ($("cfgElSpd")) $("cfgElSpd").value = s.el_steps_per_deg;
   if ($("cfgSgAz")) $("cfgSgAz").value = s.sg_th_az;
   if ($("cfgSgEl")) $("cfgSgEl").value = s.sg_th_el;
-  if ($("cfgIrun")) $("cfgIrun").value = s.irun_ma;
-  if ($("cfgIhold")) $("cfgIhold").value = s.ihold_ma;
+  if ($("cfgIrunAz")) $("cfgIrunAz").value = s.irun_ma_az;
+  if ($("cfgIrunEl")) $("cfgIrunEl").value = s.irun_ma_el;
+  if ($("cfgIholdAz")) $("cfgIholdAz").value = s.ihold_ma_az;
+  if ($("cfgIholdEl")) $("cfgIholdEl").value = s.ihold_ma_el;
   if ($("cfgDeadband")) $("cfgDeadband").value = s.deadband_deg;
-  if ($("cfgToff")) $("cfgToff").value = s.toff;
-  const tbl = document.querySelector('input[name="cfgTbl"][value="' + (s.tbl || 24) + '"]');
-  if (tbl) tbl.checked = true;
-  if ($("cfgHstrt")) $("cfgHstrt").value = s.hstrt;
-  if ($("cfgHend")) $("cfgHend").value = s.hend;
-  const chop = document.querySelector('input[name="cfgChopper"][value="' + (s.use_spreadcycle ? "spreadcycle" : "stealthchop") + '"]');
-  if (chop) chop.checked = true;
+  if ($("cfgToffAz")) $("cfgToffAz").value = s.toff_az;
+  if ($("cfgToffEl")) $("cfgToffEl").value = s.toff_el;
+  if ($("cfgTblAz")) $("cfgTblAz").value = String(s.tbl_az || 24);
+  if ($("cfgTblEl")) $("cfgTblEl").value = String(s.tbl_el || 24);
+  if ($("cfgHstrtAz")) $("cfgHstrtAz").value = s.hstrt_az;
+  if ($("cfgHstrtEl")) $("cfgHstrtEl").value = s.hstrt_el;
+  if ($("cfgHendAz")) $("cfgHendAz").value = s.hend_az;
+  if ($("cfgHendEl")) $("cfgHendEl").value = s.hend_el;
+  const chopAz = document.querySelector('input[name="cfgChopAz"][value="' + (s.use_spreadcycle_az ? "spreadcycle" : "stealthchop") + '"]');
+  if (chopAz) chopAz.checked = true;
+  const chopEl = document.querySelector('input[name="cfgChopEl"][value="' + (s.use_spreadcycle_el ? "spreadcycle" : "stealthchop") + '"]');
+  if (chopEl) chopEl.checked = true;
   if ($("cfgHomeBoot")) $("cfgHomeBoot").checked = !!s.home_on_boot;
   if ($("cfgRezero00")) $("cfgRezero00").checked = !!s.rezero_on_00;
   if ($("cfgIdleDis")) $("cfgIdleDis").checked = !!s.idle_disable_drivers;
@@ -769,14 +811,21 @@ $("cfgSaveBtn").onclick = async () => {
     el_steps_per_deg: parseFloat($("cfgElSpd").value),
     sg_th_az: parseInt($("cfgSgAz").value||"0",10),
     sg_th_el: parseInt($("cfgSgEl").value||"0",10),
-    irun_ma: parseInt($("cfgIrun").value||"1200",10),
-    ihold_ma: parseInt($("cfgIhold").value||"600",10),
+    irun_ma_az: parseInt($("cfgIrunAz").value||"1200",10),
+    irun_ma_el: parseInt($("cfgIrunEl").value||"1200",10),
+    ihold_ma_az: parseInt($("cfgIholdAz").value||"600",10),
+    ihold_ma_el: parseInt($("cfgIholdEl").value||"600",10),
     deadband_deg: parseFloat($("cfgDeadband").value||"0.5"),
-    use_spreadcycle: (document.querySelector('input[name="cfgChopper"]:checked')||{}).value !== "stealthchop",
-    toff: parseInt($("cfgToff").value||"4",10),
-    tbl: parseInt((document.querySelector('input[name="cfgTbl"]:checked')||{}).value||"24",10),
-    hstrt: parseInt($("cfgHstrt").value||"5",10),
-    hend: parseInt($("cfgHend").value||"0",10),
+    use_spreadcycle_az: (document.querySelector('input[name="cfgChopAz"]:checked')||{}).value !== "stealthchop",
+    use_spreadcycle_el: (document.querySelector('input[name="cfgChopEl"]:checked')||{}).value !== "stealthchop",
+    toff_az: parseInt($("cfgToffAz").value||"4",10),
+    toff_el: parseInt($("cfgToffEl").value||"4",10),
+    tbl_az: parseInt(($("cfgTblAz")||{}).value||"24",10),
+    tbl_el: parseInt(($("cfgTblEl")||{}).value||"24",10),
+    hstrt_az: parseInt($("cfgHstrtAz").value||"5",10),
+    hstrt_el: parseInt($("cfgHstrtEl").value||"5",10),
+    hend_az: parseInt($("cfgHendAz").value||"0",10),
+    hend_el: parseInt($("cfgHendEl").value||"0",10),
     home_on_boot: $("cfgHomeBoot").checked,
     rezero_on_00: $("cfgRezero00").checked,
     idle_disable_drivers: $("cfgIdleDis").checked,

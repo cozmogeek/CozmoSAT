@@ -16,13 +16,20 @@ struct MotionConfig {
   bool el_dir_invert = false;
   int sg_th_az = 0;
   int sg_th_el = 0;
-  uint16_t irun_ma = 1200;
-  uint16_t ihold_ma = 600;
-  bool use_spreadcycle = true;
-  uint8_t toff = 4;
-  uint8_t tbl = 24;
-  uint8_t hstrt = 5;
-  uint8_t hend = 0;
+  uint16_t irun_ma_az = 1200;
+  uint16_t irun_ma_el = 1200;
+  uint16_t ihold_ma_az = 600;
+  uint16_t ihold_ma_el = 600;
+  bool use_spreadcycle_az = true;
+  bool use_spreadcycle_el = true;
+  uint8_t toff_az = 4;
+  uint8_t toff_el = 4;
+  uint8_t tbl_az = 24;
+  uint8_t tbl_el = 24;
+  uint8_t hstrt_az = 5;
+  uint8_t hstrt_el = 5;
+  uint8_t hend_az = 0;
+  uint8_t hend_el = 0;
 };
 
 struct DriverCommunication {
