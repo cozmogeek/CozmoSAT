@@ -1,0 +1,4 @@
+CozmoSAT 1.0 enhancements:
+Add logo to web UI
+Add hotspot for initial setup and fallback if wifi connection isn't available.
+Add static IP option??

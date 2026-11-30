@@ -118,7 +118,7 @@
           ""
         ],
         [
-          "unconnected_items|100000000|100000000|F.Cu|4|a95f6af7-13dc-4e89-83ef-ac1f2b976b05|41e3d9a4-f74e-41aa-9dda-a41c1b2b7f63",
+          "unconnected_items|100000000|100000000|F.Cu|4|a95f6af7-13dc-4e89-83ef-ac1f2b976b05|e7345c4a-4de0-460f-b9c5-146210f03c09",
           ""
         ],
         [
@@ -669,12 +669,24 @@
           "label": "Datasheet",
           "name": "Datasheet",
           "show": true
+        },
+        {
+          "group_by": false,
+          "label": "Description",
+          "name": "Description",
+          "show": false
+        },
+        {
+          "group_by": false,
+          "label": "#",
+          "name": "${ITEM_NUMBER}",
+          "show": false
         }
       ],
       "filter_string": "",
       "group_symbols": true,
       "include_excluded_from_bom": true,
-      "name": "Default Editing",
+      "name": "",
       "sort_asc": true,
       "sort_field": "Reference"
     },
