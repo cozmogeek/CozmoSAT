@@ -148,7 +148,7 @@ static bool azSeekTravelExceeded() {
 }
 
 static void driveAzTowardReed() {
-  // Left / CCW seeks reed per plan ("hit reed rotating left").
+  // Left / CCW seeks reed per plan ("hit reed rotating left"). Soft ±270 stays on.
   const float spd = g_slow_az_left_approach ? fmaxf(0.1f, g_home_az_spd * kHomeSlowSpeedScale) : g_home_az_spd;
   steppers::startJogAtDegPerSec(1 << 3 /*LEFT*/, spd, g_home_el_spd);
 }
@@ -168,6 +168,34 @@ static float elHomeSpeedDegS() {
 
 static void driveElTowardMin() {
   steppers::startJogAtDegPerSec(1 << 2 /*DOWN*/, g_home_az_spd, elHomeSpeedDegS());
+}
+
+// Begin az reed seek toward mechanical 0, always inward inside ±270.
+static void beginAzSeekTowardReed() {
+  const float mech = steppers::azMechDeg();
+  g_az_seek_start_steps = steppers::azSteps();
+  logbuf::printf("home az: mech=%.2f user=%.2f steps=%ld\n", static_cast<double>(mech),
+                 static_cast<double>(steppers::userAzDeg()), static_cast<long>(g_az_seek_start_steps));
+
+  // Soft limits stay enforced: never start by driving further into a stop.
+  // At −270 only right (toward 0) is legal; at +270 only left.
+  bool go_right;
+  if (steppers::azAtMin()) {
+    go_right = true;
+  } else if (steppers::azAtMax()) {
+    go_right = false;
+  } else {
+    // Negative of reed → rotate right toward it; positive/zero → left.
+    go_right = mech < 0.0f;
+  }
+
+  if (go_right) {
+    enter(Phase::AzSeekReedRight);
+    driveAzRightHome();
+  } else {
+    enter(Phase::AzSeekReedLeft);
+    driveAzTowardReed();
+  }
 }
 
 }  // namespace
@@ -534,20 +562,7 @@ bool startHome(float homeSpeedAzDegS, float homeSpeedElDegS) {
   steppers::clearStall();
   steppers::forceStop();
   steppers::setDriversEnabled(true);
-
-  // Direction is relative to the reed (mechanical 0), not user/north az.
-  // Negative mech → rotate right toward the reed; positive/zero → rotate left.
-  const float mech = steppers::azMechDeg();
-  g_az_seek_start_steps = steppers::azSteps();
-  logbuf::printf("home az: mech=%.2f user=%.2f steps=%ld\n", static_cast<double>(mech),
-                 static_cast<double>(steppers::userAzDeg()), static_cast<long>(g_az_seek_start_steps));
-  if (mech < 0.0f) {
-    enter(Phase::AzSeekReedRight);
-    driveAzRightHome();
-  } else {
-    enter(Phase::AzSeekReedLeft);
-    driveAzTowardReed();
-  }
+  beginAzSeekTowardReed();
   return true;
 }
 
@@ -568,18 +583,7 @@ bool startHomeAz(float homeSpeedAzDegS) {
   steppers::clearStall();
   steppers::forceStop();
   steppers::setDriversEnabled(true);
-
-  const float mech = steppers::azMechDeg();
-  g_az_seek_start_steps = steppers::azSteps();
-  logbuf::printf("home az: mech=%.2f user=%.2f steps=%ld\n", static_cast<double>(mech),
-                 static_cast<double>(steppers::userAzDeg()), static_cast<long>(g_az_seek_start_steps));
-  if (mech < 0.0f) {
-    enter(Phase::AzSeekReedRight);
-    driveAzRightHome();
-  } else {
-    enter(Phase::AzSeekReedLeft);
-    driveAzTowardReed();
-  }
+  beginAzSeekTowardReed();
   return true;
 }
 
