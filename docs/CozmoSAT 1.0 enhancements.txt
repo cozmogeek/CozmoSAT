@@ -2,3 +2,10 @@ CozmoSAT 1.0 enhancements:
 Add logo to web UI
 Add hotspot for initial setup and fallback if wifi connection isn't available.
 Add static IP option??
+test coax twist with look4sat?
+
+Add named bookmarks for positions. useful for terrestrial signals like repeaters.
+
+break the bottom section into tabs instead of just hide/unhide settings.
+then we can add the bookmarks section in there and other sections as tabs so the page doesn't get so tall.
+
