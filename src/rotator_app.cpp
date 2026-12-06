@@ -1861,7 +1861,7 @@ static void httpHandleClient(WiFiClient& client) {
     httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true,\"estop\":false}\n");
     return;
   }
-  // RFI isolate: ENN only. Step/dir keep running so ESP32 pulse noise can be compared
+  // RFI isolate: both ENN pins. Step/dir keep running so ESP32 pulse noise can be compared
   // with coils powered vs dead.
   if (method == "POST" && path == "/api/drivers/off") {
     steppers::setDriversEnHoldOff(true);

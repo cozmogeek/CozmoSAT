@@ -50,12 +50,12 @@ DriverCommunication azCommunication();
 DriverCommunication elCommunication();
 const char* communicationText(uint8_t testCode);
 
-// Desired coil enable (ENN). Honored unless hold-off is latched for RFI tests.
+// Desired coil enable (both ENN pins). Honored unless hold-off is latched for RFI tests.
 void setDriversEnabled(bool enabled);
 bool driversEnabled();
 
-// RFI isolate: force ENN off while step/dir pulses still run. Cleared by enable
-// or e-stop. Does not stop motion by itself.
+// RFI isolate: force both ENN pins off while step/dir pulses still run. Cleared
+// by enable or e-stop. Does not stop motion by itself.
 void setDriversEnHoldOff(bool hold_off);
 bool driversEnHoldOff();
 

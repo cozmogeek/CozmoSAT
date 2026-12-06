@@ -311,7 +311,7 @@ static const char kIndexHtml[] = R"HTML(
       <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line)">
         <h2>RFI isolate (ENN)</h2>
         <div class="muted">
-          Force the shared enable pin off while goto/jog/home still emit step/dir pulses.
+          Force both driver enable pins off while goto/jog/home still emit step/dir pulses.
           Dish will not move with coils off — use to see if RFI is ESP32 edges vs driver/coil current.
           E-stop clears the hold. Leave “Disable drivers when idle” unchecked during the test.
         </div>

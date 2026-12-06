@@ -37,61 +37,94 @@ static constexpr uint32_t kWifiReconnectIntervalMs = 15000;
 // TCP listen port (Hamlib rotctld default)
 static constexpr uint16_t kRotctldPort = 4533;
 
-// --- Provisional TMC2209 + limit pins (override in platformio.ini) ---
+// CozmoSAT Rotator v1.00 — ESP32-S3-WROOM-1U-N16 (override in platformio.ini).
 #ifndef AZ_STEP_PIN
-#define AZ_STEP_PIN 16
+#define AZ_STEP_PIN 42
 #endif
 #ifndef AZ_DIR_PIN
-#define AZ_DIR_PIN 17
+#define AZ_DIR_PIN 41
 #endif
-#ifndef EL_STEP_PIN
-#define EL_STEP_PIN 18
+#ifndef AZ_EN_PIN
+#define AZ_EN_PIN 1
 #endif
-#ifndef EL_DIR_PIN
-#define EL_DIR_PIN 19
+#ifndef AZ_UART_TX_PIN
+#define AZ_UART_TX_PIN 2
 #endif
-#ifndef STEPPER_EN_PIN
-#define STEPPER_EN_PIN 23
-#endif
-#ifndef TMC_UART_RX_PIN
-#define TMC_UART_RX_PIN 26
-#endif
-#ifndef TMC_UART_TX_PIN
-#define TMC_UART_TX_PIN 27
-#endif
-#ifndef AZ_REED_PIN
-#define AZ_REED_PIN 21
-#endif
-#ifndef EL_MIN_PIN
-#define EL_MIN_PIN 32
-#endif
-#ifndef EL_MAX_PIN
-#define EL_MAX_PIN 33
+#ifndef AZ_UART_RX_PIN
+#define AZ_UART_RX_PIN 44
 #endif
 #ifndef AZ_DIAG_PIN
-#define AZ_DIAG_PIN 34
+#define AZ_DIAG_PIN 12
+#endif
+#ifndef AZ_REED_PIN
+#define AZ_REED_PIN 9
+#endif
+#ifndef EL_STEP_PIN
+#define EL_STEP_PIN 37
+#endif
+#ifndef EL_DIR_PIN
+#define EL_DIR_PIN 38
+#endif
+#ifndef EL_EN_PIN
+#define EL_EN_PIN 39
+#endif
+#ifndef EL_UART_TX_PIN
+#define EL_UART_TX_PIN 36
+#endif
+#ifndef EL_UART_RX_PIN
+#define EL_UART_RX_PIN 35
 #endif
 #ifndef EL_DIAG_PIN
-#define EL_DIAG_PIN 35
+#define EL_DIAG_PIN 40
+#endif
+#ifndef EL_MIN_PIN
+#define EL_MIN_PIN 11
+#endif
+#ifndef EL_MAX_PIN
+#define EL_MAX_PIN 10
+#endif
+#ifndef EXP_IO1_PIN
+#define EXP_IO1_PIN 4
+#endif
+#ifndef EXP_IO2_PIN
+#define EXP_IO2_PIN 5
+#endif
+#ifndef EXP_IO3_PIN
+#define EXP_IO3_PIN 6
+#endif
+#ifndef EXP_IO4_PIN
+#define EXP_IO4_PIN 7
+#endif
+#ifndef EXP_IO5_PIN
+#define EXP_IO5_PIN 15
+#endif
+#ifndef EXP_IO6_PIN
+#define EXP_IO6_PIN 16
 #endif
 
 static constexpr int kAzStepPin = AZ_STEP_PIN;
 static constexpr int kAzDirPin = AZ_DIR_PIN;
+static constexpr int kAzEnPin = AZ_EN_PIN;
+static constexpr int kAzUartTxPin = AZ_UART_TX_PIN;
+static constexpr int kAzUartRxPin = AZ_UART_RX_PIN;
+static constexpr int kAzDiagPin = AZ_DIAG_PIN;
+static constexpr int kAzReedPin = AZ_REED_PIN;
 static constexpr int kElStepPin = EL_STEP_PIN;
 static constexpr int kElDirPin = EL_DIR_PIN;
-static constexpr int kStepperEnPin = STEPPER_EN_PIN;
-static constexpr int kTmcUartRxPin = TMC_UART_RX_PIN;
-static constexpr int kTmcUartTxPin = TMC_UART_TX_PIN;
-static constexpr int kAzReedPin = AZ_REED_PIN;
+static constexpr int kElEnPin = EL_EN_PIN;
+static constexpr int kElUartTxPin = EL_UART_TX_PIN;
+static constexpr int kElUartRxPin = EL_UART_RX_PIN;
+static constexpr int kElDiagPin = EL_DIAG_PIN;
 static constexpr int kElMinPin = EL_MIN_PIN;
 static constexpr int kElMaxPin = EL_MAX_PIN;
-static constexpr int kAzDiagPin = AZ_DIAG_PIN;
-static constexpr int kElDiagPin = EL_DIAG_PIN;
 
-// Shared UART for both TMC2209s (MS1/MS2 set address).
+// Dedicated UART per TMC2209, so both chips use the same slave address
+// (MS1/MS2 low → 0).
 static constexpr uint32_t kTmcUartBaud = 115200;
-static constexpr uint8_t kTmcAzAddress = 0;
-static constexpr uint8_t kTmcElAddress = 1;
+#ifndef TMC_UART_ADDRESS
+#define TMC_UART_ADDRESS 0
+#endif
+static constexpr uint8_t kTmcUartAddress = TMC_UART_ADDRESS;
 static constexpr float kTmcRsenseOhm = 0.11f;
 // RMS current once UART is live (hardware pot/jumper defaults are ignored).
 // Raise further in the UI if it still stalls under load; stay within your motor rating.
@@ -180,7 +213,7 @@ static constexpr bool kHomeOnBootDefault = false;
 static constexpr bool kRezeroOnZeroZeroDefault = true;
 static constexpr bool kAzDirInvertDefault = false;
 static constexpr bool kElDirInvertDefault = false;
-// After motion stops, drop ENN (same coil-off as e-stop). Off by default so a
+// After motion stops, drop both ENN pins (same coil-off as e-stop). Off by default so a
 // non-self-locking elevation axis keeps hold current. Opt in from the UI.
 static constexpr bool kIdleDisableDriversDefault = false;
 static constexpr uint32_t kIdleDisableDelayMs = 400;
@@ -190,7 +223,7 @@ static constexpr uint32_t kIdleDisableDelayMs = 400;
 // StallGuard is not polled during home/cal (home speeds make SG_RESULT unusable).
 static constexpr int kStallGuardThAzDefault = 0;
 static constexpr int kStallGuardThElDefault = 0;
-// DIAG pins are optional. ESP32 GPIO34/35 float if unwired and would false-trigger.
+// DIAG pins are optional. Leave unwired only if StallGuard is off in the UI.
 static constexpr bool kStallUseDiagPins = true;
 // Ignore StallGuard until motion has been running this long (SG invalid during accel start).
 static constexpr uint32_t kStallArmDelayMs = 400;

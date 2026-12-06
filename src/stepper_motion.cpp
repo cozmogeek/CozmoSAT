@@ -17,9 +17,10 @@ FastAccelStepperEngine g_engine = FastAccelStepperEngine();
 FastAccelStepper* g_az = nullptr;
 FastAccelStepper* g_el = nullptr;
 
-HardwareSerial TmcSerial(1);
-TMC2209Stepper g_tmc_az(&TmcSerial, kTmcRsenseOhm, kTmcAzAddress);
-TMC2209Stepper g_tmc_el(&TmcSerial, kTmcRsenseOhm, kTmcElAddress);
+HardwareSerial TmcSerialAz(1);
+HardwareSerial TmcSerialEl(2);
+TMC2209Stepper g_tmc_az(&TmcSerialAz, kTmcRsenseOhm, kTmcUartAddress);
+TMC2209Stepper g_tmc_el(&TmcSerialEl, kTmcRsenseOhm, kTmcUartAddress);
 
 MotionConfig g_cfg;
 bool g_en_desired = false;       // auto/idle/estop/motion requests
@@ -67,10 +68,15 @@ static int32_t degPerSec2ToAccel(float deg_s2, float steps_per_deg) {
   return static_cast<int32_t>(a);
 }
 
+static void writeEnablePin(int pin, bool enabled) {
+  const bool level = kStepperEnActiveLow ? !enabled : enabled;
+  digitalWrite(pin, level ? HIGH : LOW);
+}
+
 static void applyEnablePin() {
   const bool enabled = g_en_hold_off ? false : g_en_desired;
-  const bool level = kStepperEnActiveLow ? !enabled : enabled;
-  digitalWrite(kStepperEnPin, level ? HIGH : LOW);
+  writeEnablePin(kAzEnPin, enabled);
+  writeEnablePin(kElEnPin, enabled);
   g_drivers_enabled = enabled;
 }
 
@@ -165,7 +171,8 @@ static DriverCommunication testOneDriver(TMC2209Stepper& drv, const char* name, 
 }  // namespace
 
 bool begin() {
-  pinMode(kStepperEnPin, OUTPUT);
+  pinMode(kAzEnPin, OUTPUT);
+  pinMode(kElEnPin, OUTPUT);
   g_en_hold_off = false;
   g_en_desired = false;
   applyEnablePin();
@@ -173,7 +180,8 @@ bool begin() {
   pinMode(kAzDiagPin, INPUT);
   pinMode(kElDiagPin, INPUT);
 
-  TmcSerial.begin(kTmcUartBaud, SERIAL_8N1, kTmcUartRxPin, kTmcUartTxPin);
+  TmcSerialAz.begin(kTmcUartBaud, SERIAL_8N1, kAzUartRxPin, kAzUartTxPin);
+  TmcSerialEl.begin(kTmcUartBaud, SERIAL_8N1, kElUartRxPin, kElUartTxPin);
   delay(50);
 
   g_cfg.az_steps_per_deg = kAzStepsPerDegDefault;
@@ -232,6 +240,8 @@ bool begin() {
                  static_cast<double>(g_cfg.el_steps_per_deg),
                  g_cfg.use_spreadcycle_az ? "spreadCycle" : "stealthChop",
                  g_cfg.use_spreadcycle_el ? "spreadCycle" : "stealthChop");
+  logbuf::printf("steppers: az en=%d uart tx=%d rx=%d  el en=%d uart tx=%d rx=%d\n", kAzEnPin,
+                 kAzUartTxPin, kAzUartRxPin, kElEnPin, kElUartTxPin, kElUartRxPin);
   return true;
 }
 
@@ -275,18 +285,18 @@ const char* communicationText(uint8_t testCode) {
 
 void testDriverCommunication() {
   // Register-only; does not step. STEP/DIR motion can work even when this fails.
-  g_az_comm = testOneDriver(g_tmc_az, "az", kTmcAzAddress, g_cfg.toff_az);
-  g_el_comm = testOneDriver(g_tmc_el, "el", kTmcElAddress, g_cfg.toff_el);
+  g_az_comm = testOneDriver(g_tmc_az, "az", kTmcUartAddress, g_cfg.toff_az);
+  g_el_comm = testOneDriver(g_tmc_el, "el", kTmcUartAddress, g_cfg.toff_el);
   logbuf::printf("tmc uart: az=%s version=0x%02X ifcnt=%u addr=%u\n",
                  communicationText(g_az_comm.test_code), static_cast<unsigned>(g_az_comm.version),
-                 static_cast<unsigned>(g_az_comm.ifcnt), static_cast<unsigned>(kTmcAzAddress));
+                 static_cast<unsigned>(g_az_comm.ifcnt), static_cast<unsigned>(kTmcUartAddress));
   logbuf::printf("tmc uart: el=%s version=0x%02X ifcnt=%u addr=%u\n",
                  communicationText(g_el_comm.test_code), static_cast<unsigned>(g_el_comm.version),
-                 static_cast<unsigned>(g_el_comm.ifcnt), static_cast<unsigned>(kTmcElAddress));
+                 static_cast<unsigned>(g_el_comm.ifcnt), static_cast<unsigned>(kTmcUartAddress));
   if (!g_az_comm.ok || !g_el_comm.ok) {
     logbuf::println(
         "tmc uart FAILED (STEP/DIR can still move). Check: ESP TX-[1k]-PDN, ESP RX--PDN, "
-        "common GND, VM on, MS1/MS2 addresses (az=0 el=1)");
+        "common GND, VM on, dedicated UART per driver (default addr 0)");
   }
 }
 

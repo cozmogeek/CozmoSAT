@@ -1,6 +1,6 @@
-# CozmoSAT Rotator (ESP32 + TMC2209)
+# CozmoSAT Rotator (ESP32-S3 + TMC2209)
 
-ESP32 firmware: **WiFi TCP** speaking a **Hamlib rotctld-compatible** protocol on port **4533**, driving dual **TMC2209** steppers (step/dir + UART). A small **HTTP** UI and JSON APIs run on port **80**.
+ESP32-S3 firmware: **WiFi TCP** speaking a **Hamlib rotctld-compatible** protocol on port **4533**, driving dual **TMC2209** steppers (step/dir + UART). A small **HTTP** UI and JSON APIs run on port **80**. Target hardware is **CozmoSAT Rotator v1.00** (`ESP32-S3-WROOM-1U-N16`).
 
 ## Build and flash
 
@@ -18,7 +18,7 @@ Default serial speed is **115200**. Set `upload_port` / `monitor_port` in [`plat
 The first flash must use USB. After the controller joins WiFi, upload wirelessly with:
 
 ```bash
-pio run -e esp32dev-ota -t upload
+pio run -e esp32-s3-ota -t upload
 ```
 
 OTA hostname and password are configured in `platformio.ini` (`OTA_HOSTNAME`,
@@ -26,7 +26,7 @@ OTA hostname and password are configured in `platformio.ini` (`OTA_HOSTNAME`,
 `cozmosat-rotator.local`. The motors are stopped and disabled before an update starts.
 
 The Configuration panel also supports browser uploads. Build the USB environment,
-then select `.pio/build/esp32dev/firmware.bin`, enter the same OTA password, and
+then select `.pio/build/esp32-s3/firmware.bin`, enter the same OTA password, and
 click **Upload and reboot**. The password is sent over LAN HTTP, so use this only
 on a trusted network.
 
@@ -34,21 +34,22 @@ on a trusted network.
 
 Set `WIFI_SSID`, `WIFI_PASS`, and `OTA_PASSWORD` in [`platformio.ini`](platformio.ini) (placeholders ship in the repo). For machine-local ports and secrets, copy [`platformio.local.ini.example`](platformio.local.ini.example) to `platformio.local.ini` (gitignored) and uncomment `extra_configs` in `platformio.ini`. Do not commit real credentials.
 
-## Hardware (provisional pins)
+## Hardware (v1.00 PCB)
 
-Configured in `platformio.ini` / `config.h`:
+Pins are the ESP32-S3-WROOM-1U-N16 map in [`include/config.h`](include/config.h):
 
 | Signal | GPIO |
 |--------|------|
-| AZ STEP / DIR | 16 / 17 |
-| EL STEP / DIR | 18 / 19 |
-| Shared ENABLE (active-low) | 23 |
-| TMC UART RX / TX | 26 / 27 |
-| Az reed | 21 |
-| El min (0°) / El max (90°) | 32 / 33 |
-| AZ / EL DIAG (StallGuard) | 34 / 35 |
+| AZ STEP / DIR / EN | 42 / 41 / 1 |
+| AZ UART TX / RX | 2 / 44 |
+| AZ DIAG / reed | 12 / 9 |
+| EL STEP / DIR / EN | 37 / 38 / 39 |
+| EL UART TX / RX | 36 / 35 |
+| EL DIAG | 40 |
+| El min (0°) / El max (90°) | 11 / 10 |
+| Expansion J13 | 4, 5, 6, 7, 15, 16 |
 
-Both TMC2209s share one UART bus (addresses **0** = az, **1** = el via MS1/MS2). Microstepping starts at **1/4**.
+Each TMC2209 has its own UART and ENN (active-low). Both drivers use UART address **0** (MS1/MS2 low). Microstepping is **1/16**.
 
 **Limit wiring** (GPIO ↔ switch ↔ GND, internal pull-ups): az reed is **NO** (active low); el min/max are **NC** (active high when the stop opens the switch).
 
@@ -113,9 +114,9 @@ Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.0
 
 **Disable drivers when idle** (default **off**, NVS `idle_dis`, JSON `idle_disable_drivers`): when checked, ~400 ms after motion stops ENN is dropped so coils are off (same standstill RFI cut as e-stop, **no hold torque**). Next goto/jog/home re-enables. Leave off if elevation can sag under the antenna load.
 
-**RFI isolate** (`POST /api/drivers/off` / `/api/drivers/on`): force the shared ENN pin off while step/dir pulses still run (goto/jog/home). Status fields `drivers_enabled` and `drivers_en_hold_off`. E-stop clears the hold. Use to compare ESP32 edge noise vs driver/coil RFI.
+**RFI isolate** (`POST /api/drivers/off` / `/api/drivers/on`): force both ENN pins off while step/dir pulses still run (goto/jog/home). Status fields `drivers_enabled` and `drivers_en_hold_off`. E-stop clears the hold. Use to compare ESP32 edge noise vs driver/coil RFI.
 
-TMC2209 UART settings are per axis (azimuth addr 0, elevation addr 1). Chopper mode (`GCONF.en_spreadCycle`): **spreadCycle** (default, more torque, more chopping RFI) or **stealthChop** (smoother PWM, usually less VHF/UHF hash). JSON: `use_spreadcycle_az` / `use_spreadcycle_el`. If a module’s SPREAD pin is tied high, UART cannot force stealthChop. **TOFF** (`toff_az`/`toff_el`, 1–15, default 4): off time `NCLK = 12+32×TOFF`; 0 disables the driver. **TBL** (`tbl_az`/`tbl_el`, 16/24/36/54 clocks, default 24). **HSTRT** (`hstrt_az`/`el`, 0–7, default 5) and **HEND** (`hend_az`/`el`, 0–15 = −3…+12, default 0). Run/hold current: `irun_ma_az`/`el`, `ihold_ma_az`/`el`. All take effect on Save. Legacy un-suffixed JSON keys still apply to both axes.
+TMC2209 UART settings are per axis on dedicated buses (same address **0**). Chopper mode (`GCONF.en_spreadCycle`): **spreadCycle** (default, more torque, more chopping RFI) or **stealthChop** (smoother PWM, usually less VHF/UHF hash). JSON: `use_spreadcycle_az` / `use_spreadcycle_el`. If a module’s SPREAD pin is tied high, UART cannot force stealthChop. **TOFF** (`toff_az`/`toff_el`, 1–15, default 4): off time `NCLK = 12+32×TOFF`; 0 disables the driver. **TBL** (`tbl_az`/`tbl_el`, 16/24/36/54 clocks, default 24). **HSTRT** (`hstrt_az`/`el`, 0–7, default 5) and **HEND** (`hend_az`/`el`, 0–15 = −3…+12, default 0). Run/hold current: `irun_ma_az`/`el`, `ihold_ma_az`/`el`. All take effect on Save. Legacy un-suffixed JSON keys still apply to both axes.
 
 `POST /api/config` accepts `user_az_deg` (−1440…1440) to override the current software azimuth without moving (writes `az_pos`). The web UI exposes this via **Set az**, not the normal config Save.
 
