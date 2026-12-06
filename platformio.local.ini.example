@@ -1,0 +1,15 @@
+; Copy to platformio.local.ini (gitignored) and fill in real values.
+[env:esp32dev]
+monitor_port = COM5
+upload_port = COM5
+build_flags =
+  ${env.build_flags}
+  -DWIFI_SSID=\"YOUR_WIFI_SSID\"
+  -DWIFI_PASS=\"YOUR_WIFI_PASSWORD\"
+  -DOTA_HOSTNAME=\"cozmosat-rotator\"
+  -DOTA_PASSWORD=\"YOUR_OTA_PASSWORD\"
+
+[env:esp32dev-ota]
+upload_port = cozmosat-rotator.local
+upload_flags =
+  --auth=YOUR_OTA_PASSWORD

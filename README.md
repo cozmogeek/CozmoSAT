@@ -32,7 +32,7 @@ on a trusted network.
 
 ## WiFi
 
-Set credentials via `build_flags` in `platformio.ini` (`WIFI_SSID` / `WIFI_PASS`) or edit fallbacks in [`include/config.h`](include/config.h).
+Set `WIFI_SSID`, `WIFI_PASS`, and `OTA_PASSWORD` in [`platformio.ini`](platformio.ini) (placeholders ship in the repo). For machine-local ports and secrets, copy [`platformio.local.ini.example`](platformio.local.ini.example) to `platformio.local.ini` (gitignored) and uncomment `extra_configs` in `platformio.ini`. Do not commit real credentials.
 
 ## Hardware (provisional pins)
 
