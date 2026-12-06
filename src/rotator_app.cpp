@@ -15,6 +15,7 @@
 #include "az_motion.h"
 #include "config.h"
 #include "event_log.h"
+#include "favicon_png.h"
 #include "limits_home.h"
 #include "log_buffer.h"
 #include "rotator_app.h"
@@ -1218,6 +1219,17 @@ static void httpWriteProgmem(WiFiClient& client, const char* status, const char*
   httpWriteRaw(client, html, len);
 }
 
+static void httpWriteBinary(WiFiClient& client, const char* status, const char* ctype, const uint8_t* data,
+                            size_t len) {
+  client.printf("HTTP/1.1 %s\r\n", status);
+  client.print("Connection: close\r\n");
+  client.printf("Content-Type: %s\r\n", ctype);
+  client.print("Cache-Control: public, max-age=86400\r\n");
+  client.printf("Content-Length: %u\r\n", static_cast<unsigned>(len));
+  client.print("\r\n");
+  httpWriteRaw(client, reinterpret_cast<const char*>(data), len);
+}
+
 static bool jsonKeyPresent(const String& body, const char* key) { return body.indexOf(key) >= 0; }
 
 static bool parseJsonNumber(const String& body, const char* key, float& out) {
@@ -1538,8 +1550,8 @@ static void httpHandleClient(WiFiClient& client) {
     httpWriteProgmem(client, "200 OK", "text/html; charset=utf-8", kIndexHtml);
     return;
   }
-  if (method == "GET" && path == "/favicon.svg") {
-    httpWriteProgmem(client, "200 OK", "image/svg+xml", kFaviconSvg);
+  if (method == "GET" && (path == "/favicon.png" || path == "/favicon.ico" || path == "/favicon.svg")) {
+    httpWriteBinary(client, "200 OK", "image/png", kFaviconPng, kFaviconPngLen);
     return;
   }
 

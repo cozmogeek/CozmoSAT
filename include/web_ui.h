@@ -2,22 +2,6 @@
 
 // Minimal single-file UI served from flash.
 
-static const char kFaviconSvg[] = R"SVG(
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="18" fill="#0b1220"/>
-  <g fill="none" stroke="#d7e3ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M28 70c24-20 48-20 72 0"/>
-    <path d="M36 78c19-14 37-14 56 0"/>
-    <path d="M44 86c14-9 26-9 40 0"/>
-    <path d="M64 64l34-34"/>
-    <path d="M86 30l12 4-4 12"/>
-    <path d="M62 66l-18 36"/>
-    <path d="M42 104h44"/>
-  </g>
-  <circle cx="98" cy="30" r="6" fill="#d7e3ff"/>
-</svg>
-)SVG";
-
 static const char kIndexHtml[] = R"HTML(
 <!doctype html>
 <html lang="en">
@@ -25,7 +9,7 @@ static const char kIndexHtml[] = R"HTML(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CozmoSAT Rotator</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
   <style>
     :root {
       --bg:#070c16; --card:#121a2b; --text:#e8eefc; --muted:#93a0bf;
