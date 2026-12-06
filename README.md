@@ -85,6 +85,10 @@ When remote lock is engaged (web UI **Lock remote**, or `POST /api/remote/lock`)
 | GET | `/` | Web UI |
 | GET | `/api/status` | Pose, limits, config echo |
 | GET/POST | `/api/config` | Stepper/ramp/home settings |
+| GET | `/api/bookmarks` | Named poses (max 25, NVS `bmarks`) |
+| POST | `/api/bookmarks` | `{name,az,el}` create |
+| POST | `/api/bookmarks/update` | `{id,name,az,el}` |
+| POST | `/api/bookmarks/delete` | `{id}` |
 | POST | `/api/goto` | `{az,el}` absolute user pose |
 | POST | `/api/step` `/api/stop` | Step / stop |
 | POST | `/api/park` | Home azimuth to the reed and elevation to the min endstop, then move to park elevation if needed |
@@ -108,7 +112,7 @@ Notable conditions are kept in a separate size-capped log (~2 KB) that survive
 
 After WiFi connects, SNTP sets the clock (`NTP_TZ`, default America/Los_Angeles). Synced events use `YYYY-MM-DD HH:MM:SS` only after TZ/NTP is configured this boot; earlier events (including boot/reset) use `bootN +uptime` so a retained RTC epoch is never shown as the wrong local day.
 
-Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `deadband`, `home_boot`, `rezero_00`, `idle_dis`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun_az`/`el`, `ihold_az`/`el`, `sprd_az`/`el`, `toff_az`/`el`, `tbl_az`/`el`, `hstrt_az`/`el`, `hend_az`/`el`, `rem_lock`. Older shared keys (`irun`, `ihold`, `spreadcyc`, `toff`, `tbl`, `hstrt`, `hend`) are still read as defaults for both axes.
+Keys include: `az_spd`, `el_spd`, `az_north`, `az_pos`, `el_pos`, `park_az`, `park_el`, `vmax_az`/`el`, `accel_az`/`el`, `home_vaz`/`vel`, `deadband`, `home_boot`, `rezero_00`, `idle_dis`, `az_dir_inv`, `el_dir_inv`, `sg_th_az`/`el`, `irun_az`/`el`, `ihold_az`/`el`, `sprd_az`/`el`, `toff_az`/`el`, `tbl_az`/`el`, `hstrt_az`/`el`, `hend_az`/`el`, `rem_lock`. Older shared keys (`irun`, `ihold`, `spreadcyc`, `toff`, `tbl`, `hstrt`, `hend`) are still read as defaults for both axes. Named bookmarks (up to 25) live in NVS namespace `bmarks`.
 
 Goto **deadband** (default 0.5°, NVS `deadband`, JSON `deadband_deg`, range 0.05…10): while idle, ignore Hamlib/web gotos that are already this close on both axes, and treat a move as arrived. Updates while the motors are running still retarget so tracking can lead. Does not apply to jog/home/cal. With **rezero_on_00** (default on), Hamlib `P 0 0` / web **Go To 0,0** homes az reed then el min (deadband does not suppress that); any later non-zero goto or jog cancels the home so tracking can take over. **Park** (`K` / `/api/park`) always homes the same way.
 

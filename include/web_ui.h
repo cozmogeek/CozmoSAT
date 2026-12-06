@@ -75,8 +75,20 @@ static const char kIndexHtml[] = R"HTML(
     .spacer { visibility:hidden; }
     .steps { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     label.pill { cursor:pointer; }
-    #cfgPanel { display:none; }
-    #cfgPanel.open { display:block; }
+    .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin:-14px -14px 14px; padding:10px 14px 0; }
+    .tab { background:transparent; color:var(--muted); border:1px solid transparent; border-bottom:none; border-radius:10px 10px 0 0; padding:8px 14px; cursor:pointer; font:inherit; }
+    .tab.active { background:#0c1424; color:var(--text); border-color:var(--line); }
+    .tabPanel { display:none; }
+    .tabPanel.active { display:block; }
+    .bmBar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+    .bmTable { width:100%; border-collapse:collapse; font-size:0.9rem; }
+    .bmTable th { text-align:left; color:var(--muted); font-weight:600; padding:6px 8px; border-bottom:1px solid var(--line); }
+    .bmTable td { padding:8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+    .bmTable .bmActs { display:flex; gap:6px; flex-wrap:wrap; }
+    .modal { position:fixed; inset:0; background:rgba(0,0,0,.55); display:none; align-items:center; justify-content:center; z-index:40; padding:16px; }
+    .modal.open { display:flex; }
+    .modalCard { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; width:min(440px,100%); }
+    .modalCard h2 { margin-bottom:12px; color:var(--text); }
     #log { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:540px; overflow:auto; background:#0a101c; border-radius:8px; padding:8px; border:1px solid var(--line); }
     body.cfg-open #log { max-height:180px; }
     #events { font-family:ui-monospace,Consolas,monospace; font-size:12px; white-space:pre-wrap; max-height:220px; overflow:auto; background:#120a10; border-radius:8px; padding:8px; border:1px solid #5a2a3a; color:#ffd5de; }
@@ -101,7 +113,6 @@ static const char kIndexHtml[] = R"HTML(
         <div class="pill" title="When locked, Hamlib/rotctl motion is NACKed; web UI still works"><span class="muted">Remote</span>&nbsp;<strong id="remoteLockState">—</strong></div>
         <button id="remoteLockBtn" class="btn" title="Block rotctl motion (web UI stays usable)">Lock remote</button>
         <button id="remoteUnlockBtn" class="btn" title="Allow rotctl motion again">Unlock</button>
-        <button id="cfgToggleBtn" type="button" class="btn icon" title="Config">⚙</button>
       </div>
     </div>
 
@@ -175,6 +186,11 @@ static const char kIndexHtml[] = R"HTML(
     </div>
 
     <div class="card" id="cfgPanel">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" id="tabSettings" data-tab="settings">Settings</button>
+        <button type="button" class="tab" id="tabBookmarks" data-tab="bookmarks">Bookmarks</button>
+      </div>
+      <div id="panelSettings" class="tabPanel active">
       <h2>Configuration</h2>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
         <div class="pill">AZ driver: <strong id="tmcAzState">not tested</strong></div>
@@ -334,6 +350,38 @@ static const char kIndexHtml[] = R"HTML(
           <span id="otaStatus" class="muted"></span>
         </div>
       </div>
+      </div>
+      <div id="panelBookmarks" class="tabPanel">
+        <div class="bmBar">
+          <button id="bmNewBtn" class="btn primary" type="button">New bookmark</button>
+          <span class="muted" id="bmCount">0 / 25</span>
+        </div>
+        <div class="muted" style="margin-bottom:10px">Named az/el poses stored in NVS (up to 25). Go sends a normal goto.</div>
+        <div id="bmEmpty" class="muted">No bookmarks yet.</div>
+        <table class="bmTable" id="bmTable" style="display:none">
+          <thead>
+            <tr><th>Name</th><th>Az</th><th>El</th><th></th></tr>
+          </thead>
+          <tbody id="bmBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="bmDlg" class="modal">
+      <div class="modalCard">
+        <h2 id="bmDlgTitle">New bookmark</h2>
+        <div><div class="muted">Name</div><input id="bmName" type="text" maxlength="24" placeholder="e.g. Moon" /></div>
+        <div class="grid2" style="margin-top:10px">
+          <div><div class="muted">Azimuth</div><input id="bmAz" type="number" step="0.1" min="-270" max="270" /></div>
+          <div><div class="muted">Elevation</div><input id="bmEl" type="number" step="0.1" min="0" max="90" /></div>
+        </div>
+        <div style="margin-top:10px">
+          <button id="bmUseCurBtn" class="btn" type="button">Use current position</button>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+          <button id="bmDlgCancel" class="btn" type="button">Cancel</button>
+          <button id="bmDlgSave" class="btn primary" type="button">Save</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -402,6 +450,7 @@ function setMotionDisabled(estop) {
    "testAzMinus","testAzPlus","testElMinus","testElPlus","unwindAzMinus","unwindAzPlus","wrapAzMinus","wrapAzPlus"].forEach(id => {
     const el = $(id); if (el) el.disabled = !!estop;
   });
+  document.querySelectorAll(".bmGo").forEach((el) => { el.disabled = !!estop; });
 }
 
 const FETCH_MS = 2500;
@@ -413,6 +462,9 @@ let pollFails = 0;
 let statusBusy = false;
 let logBusy = false;
 let eventsBusy = false;
+let lastStatus = {};
+let bookmarks = [];
+let bookmarkEditId = null;
 
 function fetchWithTimeout(path, opts, ms) {
   const ctrl = new AbortController();
@@ -515,6 +567,7 @@ async function pollStatus() {
     const r = await fetchWithTimeout("/api/status");
     if (!r.ok) throw new Error("status " + r.status);
     const s = await r.json();
+    lastStatus = s;
     pollFails = 0;
     $("connDot").className = "dot ok";
     $("connText").textContent = "Online";
@@ -767,17 +820,129 @@ $("otaUploadBtn").onclick = () => {
   xhr.send(file);
 };
 
-$("cfgToggleBtn").onclick = () => {
-  const p = $("cfgPanel");
-  p.classList.toggle("open");
-  const open = p.classList.contains("open");
-  document.body.classList.toggle("cfg-open", open);
-  localStorage.setItem("cfgOpen", open ? "1" : "0");
-};
-if (localStorage.getItem("cfgOpen") === "1") {
-  $("cfgPanel").classList.add("open");
-  document.body.classList.add("cfg-open");
+function setTab(name) {
+  const settings = name === "settings";
+  $("tabSettings").classList.toggle("active", settings);
+  $("tabBookmarks").classList.toggle("active", !settings);
+  $("panelSettings").classList.toggle("active", settings);
+  $("panelBookmarks").classList.toggle("active", !settings);
+  document.body.classList.toggle("cfg-open", settings);
+  localStorage.setItem("uiTab", settings ? "settings" : "bookmarks");
 }
+$("tabSettings").onclick = () => setTab("settings");
+$("tabBookmarks").onclick = () => { setTab("bookmarks"); loadBookmarks(); };
+setTab(localStorage.getItem("uiTab") === "bookmarks" ? "bookmarks" : "settings");
+
+function escHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+}
+function renderBookmarks() {
+  const n = bookmarks.length;
+  if ($("bmCount")) $("bmCount").textContent = n + " / 25";
+  if ($("bmNewBtn")) $("bmNewBtn").disabled = n >= 25;
+  const empty = $("bmEmpty"), table = $("bmTable"), body = $("bmBody");
+  if (!body) return;
+  if (n === 0) {
+    if (empty) empty.style.display = "block";
+    if (table) table.style.display = "none";
+    body.innerHTML = "";
+    return;
+  }
+  if (empty) empty.style.display = "none";
+  if (table) table.style.display = "table";
+  body.innerHTML = bookmarks.map((b) =>
+    "<tr>" +
+      "<td>" + escHtml(b.name) + "</td>" +
+      "<td>" + Number(b.az).toFixed(2) + "°</td>" +
+      "<td>" + Number(b.el).toFixed(2) + "°</td>" +
+      "<td class=\"bmActs\">" +
+        "<button class=\"btn primary bmGo\" data-id=\"" + b.id + "\" type=\"button\">Go</button>" +
+        "<button class=\"btn bmEdit\" data-id=\"" + b.id + "\" type=\"button\">Edit</button>" +
+        "<button class=\"btn danger bmDel\" data-id=\"" + b.id + "\" type=\"button\">Delete</button>" +
+      "</td>" +
+    "</tr>"
+  ).join("");
+  body.querySelectorAll(".bmGo").forEach((btn) => {
+    btn.onclick = () => {
+      const b = bookmarks.find((x) => x.id === parseInt(btn.dataset.id, 10));
+      if (b) post("/api/goto", {az: b.az, el: b.el});
+    };
+  });
+  body.querySelectorAll(".bmEdit").forEach((btn) => {
+    btn.onclick = () => openBookmarkDlg(parseInt(btn.dataset.id, 10));
+  });
+  body.querySelectorAll(".bmDel").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = parseInt(btn.dataset.id, 10);
+      const b = bookmarks.find((x) => x.id === id);
+      if (!b || !confirm("Delete bookmark “" + b.name + "”?")) return;
+      await post("/api/bookmarks/delete", {id});
+      loadBookmarks();
+    };
+  });
+  setMotionDisabled(!!lastStatus.estop);
+}
+async function loadBookmarks() {
+  try {
+    const r = await fetchWithTimeout("/api/bookmarks");
+    if (!r.ok) return;
+    const s = await r.json();
+    bookmarks = s.bookmarks || [];
+    renderBookmarks();
+  } catch (e) {}
+}
+function fillBmFromCurrent() {
+  $("bmAz").value = (lastStatus.az ?? 0).toFixed(2);
+  $("bmEl").value = (lastStatus.el ?? 0).toFixed(2);
+}
+function openBookmarkDlg(id) {
+  bookmarkEditId = (id == null ? null : id);
+  const b = id == null ? null : bookmarks.find((x) => x.id === id);
+  $("bmDlgTitle").textContent = b ? "Edit bookmark" : "New bookmark";
+  $("bmName").value = b ? b.name : "";
+  if (b) {
+    $("bmAz").value = Number(b.az).toFixed(2);
+    $("bmEl").value = Number(b.el).toFixed(2);
+  } else {
+    fillBmFromCurrent();
+  }
+  $("bmDlg").classList.add("open");
+  setTimeout(() => $("bmName").focus(), 50);
+}
+function closeBookmarkDlg() { $("bmDlg").classList.remove("open"); }
+$("bmNewBtn").onclick = () => {
+  if (bookmarks.length >= 25) { alert("Maximum of 25 bookmarks"); return; }
+  openBookmarkDlg(null);
+};
+$("bmUseCurBtn").onclick = fillBmFromCurrent;
+$("bmDlgCancel").onclick = closeBookmarkDlg;
+$("bmDlg").addEventListener("click", (ev) => { if (ev.target === $("bmDlg")) closeBookmarkDlg(); });
+document.addEventListener("keydown", (ev) => {
+  if (!$("bmDlg").classList.contains("open")) return;
+  if (ev.key === "Escape") closeBookmarkDlg();
+  if (ev.key === "Enter") $("bmDlgSave").click();
+});
+$("bmDlgSave").onclick = async () => {
+  const name = ($("bmName").value || "").trim();
+  const az = parseFloat($("bmAz").value);
+  const el = parseFloat($("bmEl").value);
+  if (!name) { alert("Enter a name"); return; }
+  if (Number.isNaN(az) || Number.isNaN(el)) { alert("Enter valid az/el"); return; }
+  const payload = {name, az, el};
+  let r;
+  if (bookmarkEditId == null) r = await post("/api/bookmarks", payload);
+  else r = await post("/api/bookmarks/update", Object.assign({id: bookmarkEditId}, payload));
+  if (!r || !r.ok) {
+    let msg = "Save failed";
+    try { msg = (await r.json()).error || msg; } catch (e) {}
+    if (msg === "full") msg = "Maximum of 25 bookmarks";
+    alert(msg);
+    return;
+  }
+  closeBookmarkDlg();
+  loadBookmarks();
+};
+loadBookmarks();
 
 $("cfgLoadBtn").onclick = async () => {
   try {

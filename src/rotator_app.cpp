@@ -13,6 +13,7 @@
 #include <esp_system.h>
 
 #include "az_motion.h"
+#include "bookmarks.h"
 #include "config.h"
 #include "event_log.h"
 #include "favicon_png.h"
@@ -1562,6 +1563,81 @@ static void httpHandleClient(WiFiClient& client) {
     return;
   }
 
+  if (method == "GET" && path == "/api/bookmarks") {
+    char buf[2800];
+    if (!bookmarks::writeListJson(buf, sizeof(buf))) {
+      httpWriteSimple(client, "500 Internal Server Error", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"too_big\"}\n");
+      return;
+    }
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", buf);
+    return;
+  }
+
+  if (method == "POST" && path == "/api/bookmarks") {
+    String body = httpReadBody(client, contentLength);
+    String name;
+    float az = 0, el = 0;
+    if (!parseJsonString(body, "\"name\"", name) || !parseJsonNumber(body, "\"az\"", az) ||
+        !parseJsonNumber(body, "\"el\"", el)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (bookmarks::count() >= bookmarks::kMax) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"full\"}\n");
+      return;
+    }
+    const int id = bookmarks::add(name.c_str(), az, el);
+    if (id < 0) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_bookmark\"}\n");
+      return;
+    }
+    char ok[64];
+    snprintf(ok, sizeof(ok), "{\"ok\":true,\"id\":%d}\n", id);
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", ok);
+    return;
+  }
+
+  if (method == "POST" && path == "/api/bookmarks/update") {
+    String body = httpReadBody(client, contentLength);
+    String name;
+    float idf = 0, az = 0, el = 0;
+    if (!parseJsonNumber(body, "\"id\"", idf) || !parseJsonString(body, "\"name\"", name) ||
+        !parseJsonNumber(body, "\"az\"", az) || !parseJsonNumber(body, "\"el\"", el)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    const int id = static_cast<int>(idf);
+    if (!bookmarks::update(id, name.c_str(), az, el)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_bookmark\"}\n");
+      return;
+    }
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
+  if (method == "POST" && path == "/api/bookmarks/delete") {
+    String body = httpReadBody(client, contentLength);
+    float idf = 0;
+    if (!parseJsonNumber(body, "\"id\"", idf)) {
+      httpWriteSimple(client, "400 Bad Request", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"bad_json\"}\n");
+      return;
+    }
+    if (!bookmarks::remove(static_cast<int>(idf))) {
+      httpWriteSimple(client, "404 Not Found", "application/json; charset=utf-8",
+                      "{\"ok\":false,\"error\":\"missing\"}\n");
+      return;
+    }
+    httpWriteSimple(client, "200 OK", "application/json; charset=utf-8", "{\"ok\":true}\n");
+    return;
+  }
+
   if (method == "GET" && path == "/api/config") {
     char buf[2200];
     fillStatusJson(buf, sizeof(buf));
@@ -2361,6 +2437,7 @@ void rotator_app_setup() {
   }
 
   loadCfgFromPrefs();
+  bookmarks::begin();
   pushMotionConfig();
 
   WiFi.mode(WIFI_STA);
