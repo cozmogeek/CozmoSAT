@@ -21,6 +21,8 @@ static const char kIndexHtml[] = R"HTML(
     .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
     h1 { font-size:1.15rem; margin:0; }
     h2 { font-size:0.95rem; margin:0 0 10px; color:var(--muted); font-weight:600; }
+    .brand { display:flex; align-items:center; gap:10px; }
+    .brand-logo { width:40px; height:40px; display:block; flex-shrink:0; background:transparent; }
     .kpi { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-left:auto; }
     .hdr { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
     .pill { display:inline-flex; align-items:center; gap:6px; background:#0c1424; border:1px solid var(--line); border-radius:999px; padding:4px 10px; font-size:0.85rem; }
@@ -85,7 +87,10 @@ static const char kIndexHtml[] = R"HTML(
 <body>
   <div class="wrap">
     <div class="card hdr">
-      <h1>CozmoSAT Rotator</h1>
+      <div class="brand">
+        <img class="brand-logo" src="/favicon.png" width="40" height="40" alt="" />
+        <h1>CozmoSAT Rotator</h1>
+      </div>
       <div class="kpi">
         <div class="pill"><span id="connDot" class="dot bad"></span><span id="connText">Connecting…</span></div>
         <div class="pill" title="Azimuth reed switch"><span id="limReed" class="lim"></span><span class="muted">Reed</span></div>
