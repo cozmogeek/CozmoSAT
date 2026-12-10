@@ -11,7 +11,7 @@ pio run -t upload
 pio device monitor
 ```
 
-Default serial speed is **115200**. Set `upload_port` / `monitor_port` in [`platformio.ini`](platformio.ini) if needed.
+Default serial speed is **115200**. The console is **USB-C CDC** (ESP32-S3 USB Serial/JTAG). TMC UARTs are remapped to the v1.00 pins (AZ 2/44, EL 36/35), so a USB-UART dongle on U0TX/U0RX will stay silent. `platformio.ini` sets `monitor_dtr`/`monitor_rts` to 0 so opening the monitor does not hold EN/boot. Set `upload_port` / `monitor_port` in [`platformio.ini`](platformio.ini) if needed. Unpopulated TMC2209s are OK; UART setup is skipped when a driver does not reply. The WROOM-1U has no PCB antenna — connect U.FL for WiFi.
 
 ### WiFi OTA updates
 

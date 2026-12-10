@@ -17,6 +17,8 @@ FastAccelStepperEngine g_engine = FastAccelStepperEngine();
 FastAccelStepper* g_az = nullptr;
 FastAccelStepper* g_el = nullptr;
 
+// UART controllers 1 and 2, remapped in begin() to the v1.00 PCB pins
+// (AZ TX/RX = GPIO 2/44, EL TX/RX = GPIO 36/35). Not Arduino's default pins.
 HardwareSerial TmcSerialAz(1);
 HardwareSerial TmcSerialEl(2);
 TMC2209Stepper g_tmc_az(&TmcSerialAz, kTmcRsenseOhm, kTmcUartAddress);
@@ -99,8 +101,15 @@ static uint8_t clampHend(uint8_t t) {
   return t > kTmcHendMax ? kTmcHendMax : t;
 }
 
-static void applyTmcDriver(TMC2209Stepper& drv, int sg_th, uint16_t irun, uint16_t ihold, bool spread,
-                          uint8_t toff, uint8_t tbl, uint8_t hstrt, uint8_t hend) {
+static bool tmcPresent(TMC2209Stepper& drv) { return drv.version() == 0x21; }
+
+static void applyTmcDriver(TMC2209Stepper& drv, const char* name, int sg_th, uint16_t irun,
+                          uint16_t ihold, bool spread, uint8_t toff, uint8_t tbl, uint8_t hstrt,
+                          uint8_t hend) {
+  if (!tmcPresent(drv)) {
+    logbuf::printf("tmc %s: no UART reply — skipping driver config (chip unpopulated?)\n", name);
+    return;
+  }
   drv.begin();
   drv.toff(clampToff(toff));
   drv.blank_time(clampTbl(tbl));
@@ -182,6 +191,8 @@ bool begin() {
 
   TmcSerialAz.begin(kTmcUartBaud, SERIAL_8N1, kAzUartRxPin, kAzUartTxPin);
   TmcSerialEl.begin(kTmcUartBaud, SERIAL_8N1, kElUartRxPin, kElUartTxPin);
+  TmcSerialAz.setTimeout(20);
+  TmcSerialEl.setTimeout(20);
   delay(50);
 
   g_cfg.az_steps_per_deg = kAzStepsPerDegDefault;
@@ -215,9 +226,9 @@ bool begin() {
   applyEnablePin();
   delay(20);
 
-  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
+  applyTmcDriver(g_tmc_az, "az", g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
                  g_cfg.use_spreadcycle_az, g_cfg.toff_az, g_cfg.tbl_az, g_cfg.hstrt_az, g_cfg.hend_az);
-  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
+  applyTmcDriver(g_tmc_el, "el", g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
                  g_cfg.use_spreadcycle_el, g_cfg.toff_el, g_cfg.tbl_el, g_cfg.hstrt_el, g_cfg.hend_el);
   testDriverCommunication();
 
@@ -251,9 +262,9 @@ void applyConfig(const MotionConfig& cfg) {
   if (g_cfg.el_steps_per_deg < 0.1f) g_cfg.el_steps_per_deg = 0.1f;
   if (g_az) g_az->setDirectionPin(kAzDirPin, g_cfg.az_dir_invert);
   if (g_el) g_el->setDirectionPin(kElDirPin, g_cfg.el_dir_invert);
-  applyTmcDriver(g_tmc_az, g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
+  applyTmcDriver(g_tmc_az, "az", g_cfg.sg_th_az, g_cfg.irun_ma_az, g_cfg.ihold_ma_az,
                  g_cfg.use_spreadcycle_az, g_cfg.toff_az, g_cfg.tbl_az, g_cfg.hstrt_az, g_cfg.hend_az);
-  applyTmcDriver(g_tmc_el, g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
+  applyTmcDriver(g_tmc_el, "el", g_cfg.sg_th_el, g_cfg.irun_ma_el, g_cfg.ihold_ma_el,
                  g_cfg.use_spreadcycle_el, g_cfg.toff_el, g_cfg.tbl_el, g_cfg.hstrt_el, g_cfg.hend_el);
   applySpeedAccel();
   logbuf::printf("steppers: az %s toff=%u tbl=%u hstrt=%u hend=%u irun=%umA ihold=%umA\n",

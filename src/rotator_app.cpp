@@ -2377,10 +2377,15 @@ static void httpTask(void* /*param*/) {
 
 void rotator_app_setup() {
   Serial.begin(115200);
-  delay(200);
+  // USB-C CDC (USB Serial/JTAG) does not exist until the host opens the port.
+  const uint32_t serial_wait = millis();
+  while (!Serial && (millis() - serial_wait) < 3000) {
+    delay(10);
+  }
+  delay(50);
   logbuf::init();
   events::begin();
-  logbuf::println("CozmoSAT Rotator boot");
+  logbuf::println("CozmoSAT Rotator boot (USB CDC 115200)");
   {
     const esp_reset_reason_t rr = esp_reset_reason();
     const char* why = "other";
@@ -2443,6 +2448,9 @@ void rotator_app_setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.persistent(false);
+  if (!WIFI_SSID[0] || strcmp(WIFI_SSID, "YOUR_WIFI_SSID") == 0) {
+    logbuf::println("wifi: SSID not set — copy platformio.local.ini.example and rebuild");
+  }
   logbuf::printf("wifi connecting ssid=%s\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   const uint32_t start = millis();
